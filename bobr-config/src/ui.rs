@@ -22,6 +22,7 @@ use cursive::{Cursive, CursiveRunnable, View};
 use indicatif::ProgressStyle;
 use nickel_lang_core::eval::value::NickelValue;
 use nickel_lang_core::pretty::ident_quoted;
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -35,7 +36,7 @@ struct Row {
     value: Option<EditValue>,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 enum PathKey {
     Field(String),
     Index(usize),
@@ -52,6 +53,7 @@ struct Session {
     saved: NickelValue,
     definitions: NickelValue,
     options: Options,
+    expanded: HashSet<Vec<PathKey>>,
     written: Vec<PathBuf>,
     generation: Arc<Mutex<Option<Generation>>>,
 }
@@ -138,28 +140,29 @@ fn array_value(items: Vec<NickelValue>) -> NickelValue {
     NickelValue::array_posless(items.into_iter().collect(), Vec::new())
 }
 
-fn option_at<'a>(options: &'a Options, path: &[PathPart]) -> Option<&'a Node> {
-    let (first, rest) = path.split_first()?;
-    let PathKey::Field(name) = &first.key else {
+fn path_keys(path: &[PathPart]) -> impl Iterator<Item = &PathKey> {
+    path.iter().map(|part| &part.key)
+}
+
+fn option_at<'a, 'p>(
+    options: &'a Options,
+    mut path: impl Iterator<Item = &'p PathKey>,
+) -> Option<&'a Node> {
+    let PathKey::Field(name) = path.next()? else {
         return None;
     };
-    rest.iter()
-        .try_fold(options.get(name)?.as_ref(), |node, part| {
-            match (node, &part.key) {
-                (
-                    Node::Section { children, .. }
-                    | Node::OptionalRecord {
-                        children: Some(children),
-                        ..
-                    },
-                    PathKey::Field(name),
-                ) => children.get(name).map(Arc::as_ref),
-                (Node::Array(array), PathKey::Index(index)) => {
-                    array.children.get(*index).map(Arc::as_ref)
-                }
-                _ => None,
-            }
-        })
+    path.try_fold(options.get(name)?.as_ref(), |node, key| match (node, key) {
+        (
+            Node::Section { children, .. }
+            | Node::OptionalRecord {
+                children: Some(children),
+                ..
+            },
+            PathKey::Field(name),
+        ) => children.get(name).map(Arc::as_ref),
+        (Node::Array(array), PathKey::Index(index)) => array.children.get(*index).map(Arc::as_ref),
+        _ => None,
+    })
 }
 
 fn update_profile(
@@ -170,7 +173,7 @@ fn update_profile(
 ) -> Result<(), String> {
     for (depth, part) in path.iter().enumerate() {
         if matches!(part.key, PathKey::Index(_)) && lookup(profile, &path[..depth]).is_none() {
-            let Some(Node::Array(array)) = option_at(options, &path[..depth]) else {
+            let Some(Node::Array(array)) = option_at(options, path_keys(&path[..depth])) else {
                 unreachable!("array index must have an array parent");
             };
             update(
@@ -184,14 +187,34 @@ fn update_profile(
     Ok(())
 }
 
+fn has_children(node: &Node) -> bool {
+    match node {
+        Node::Section { children, .. }
+        | Node::OptionalRecord {
+            children: Some(children),
+            ..
+        } => !children.is_empty(),
+        Node::Array(array) => !array.children.is_empty(),
+        _ => false,
+    }
+}
+
 fn append_rows(
     rows: &mut Vec<Row>,
     options: &Options,
     path: &[PathPart],
     definitions: &NickelValue,
+    expanded: &HashSet<Vec<PathKey>>,
 ) {
     for (name, node) in options {
-        append_row(rows, path, PathKey::Field(name.clone()), node, definitions);
+        append_row(
+            rows,
+            path,
+            PathKey::Field(name.clone()),
+            node,
+            definitions,
+            expanded,
+        );
     }
 }
 
@@ -201,6 +224,7 @@ fn append_row(
     key: PathKey,
     node: &Arc<Node>,
     definitions: &NickelValue,
+    expanded: &HashSet<Vec<PathKey>>,
 ) {
     let mut child = path.to_vec();
     child.push(PathPart {
@@ -210,9 +234,34 @@ fn append_row(
             Node::OptionalRecord { .. } | Node::OptionalScalar { .. }
         ),
     });
-    let name = child
-        .iter()
-        .map(|part| match &part.key {
+    if has_children(node) && expanded.contains(&path_keys(&child).cloned().collect::<Vec<_>>()) {
+        match node.as_ref() {
+            Node::Section { children, .. }
+            | Node::OptionalRecord {
+                children: Some(children),
+                ..
+            } => {
+                append_rows(rows, children, &child, definitions, expanded);
+            }
+            Node::Array(array) => {
+                for (index, item) in array.children.iter().enumerate() {
+                    append_row(
+                        rows,
+                        &child,
+                        PathKey::Index(index),
+                        item,
+                        definitions,
+                        expanded,
+                    );
+                }
+            }
+            _ => (),
+        }
+        return;
+    }
+
+    let name = path_keys(&child)
+        .map(|key| match key {
             PathKey::Field(name) if name.chars().any(char::is_control) => format!("{name:?}"),
             PathKey::Field(name) => ident_quoted(name.as_str()),
             PathKey::Index(index) => index.to_string(),
@@ -237,24 +286,11 @@ fn append_row(
         _ => None,
     };
     rows.push(Row {
-        path: child.clone(),
+        path: child,
         node: Arc::clone(node),
         name,
         value,
     });
-    match node.as_ref() {
-        Node::Section { children, .. }
-        | Node::OptionalRecord {
-            children: Some(children),
-            ..
-        } => append_rows(rows, children, &child, definitions),
-        Node::Array(array) => {
-            for (index, item) in array.children.iter().enumerate() {
-                append_row(rows, &child, PathKey::Index(index), item, definitions);
-            }
-        }
-        _ => (),
-    }
 }
 
 fn shorten_end(text: &str, width: usize) -> String {
@@ -342,7 +378,11 @@ fn row_label(row: &Row, width: usize) -> StyledString {
             Node::OptionalRecord { .. } | Node::OptionalScalar { .. } => " ?",
             Node::Option(_) => unreachable!("scalar row has a value"),
         };
-        shorten_end(marker, available)
+        if has_children(&row.node) {
+            shorten_end(&format!("{marker} >"), available)
+        } else {
+            shorten_end(marker, available)
+        }
     };
     label.append_styled(summary, ColorStyle::front(PaletteColor::Secondary));
     label
@@ -551,20 +591,32 @@ fn update_status(siv: &mut Cursive) {
 
 fn refresh(siv: &mut Cursive, selected_path: &[PathPart]) {
     let state = siv.user_data::<Session>().unwrap();
+    state
+        .expanded
+        .retain(|path| option_at(&state.options, path.iter()).is_some_and(has_children));
     let mut rows = Vec::new();
-    append_rows(&mut rows, &state.options, &[], &state.definitions);
+    append_rows(
+        &mut rows,
+        &state.options,
+        &[],
+        &state.definitions,
+        &state.expanded,
+    );
+    // An expanded container has no row. Select its first visible child, then
+    // fall back to the closest surviving branch if the preferred path vanished.
+    let index = (0..=selected_path.len()).rev().find_map(|len| {
+        rows.iter().position(|row| {
+            row.path
+                .get(..len)
+                .is_some_and(|prefix| path_keys(prefix).eq(path_keys(&selected_path[..len])))
+        })
+    });
     siv.call_on_name("options", |view: &mut SelectView<Row>| {
         view.clear();
         view.add_all(
             rows.into_iter()
                 .map(|row| (row_label(&row, usize::MAX), row)),
         );
-        let index = view.iter().position(|(_, row)| {
-            row.path
-                .iter()
-                .map(|part| &part.key)
-                .eq(selected_path.iter().map(|part| &part.key))
-        });
         if let Some(index) = index {
             let _ = view.set_selection(index);
         }
@@ -572,19 +624,64 @@ fn refresh(siv: &mut Cursive, selected_path: &[PathPart]) {
     let row = selected(siv);
     describe(siv, row.as_deref());
     update_status(siv);
+    let _ = siv.focus_name("options");
+}
+
+fn reveal_children(state: &mut Session, path: &[PathPart]) -> bool {
+    if option_at(&state.options, path_keys(path)).is_some_and(has_children) {
+        state.expanded.insert(path_keys(path).cloned().collect());
+        true
+    } else {
+        false
+    }
+}
+
+fn expand_branch(siv: &mut Cursive) {
+    if let Some(row) = selected(siv)
+        && reveal_children(siv.user_data::<Session>().unwrap(), &row.path)
+    {
+        refresh(siv, &row.path);
+    }
+}
+
+fn collapse_branch(siv: &mut Cursive) {
+    let Some(row) = selected(siv) else {
+        return;
+    };
+    let Some((_, parent)) = row.path.split_last() else {
+        return;
+    };
+    if parent.is_empty() {
+        return;
+    }
+    // Every ancestor of a visible row is currently expanded.
+    let parent_keys: Vec<_> = path_keys(parent).cloned().collect();
+    let state = siv.user_data::<Session>().unwrap();
+    state
+        .expanded
+        .retain(|path| !path.starts_with(&parent_keys));
+    refresh(siv, parent);
 }
 
 fn change(siv: &mut Cursive, path: &[PathPart], value: Option<NickelValue>) -> bool {
-    change_and_select(siv, path, value, path, "value")
+    let state = siv.user_data::<Session>().unwrap();
+    let enabling_record = value.as_ref().and_then(optional_payload).is_some()
+        && matches!(
+            option_at(&state.options, path_keys(path)),
+            Some(Node::OptionalRecord { children: None, .. })
+        );
+    if !set_definition(siv, path, value) {
+        return false;
+    }
+    let expanded = enabling_record && reveal_children(siv.user_data::<Session>().unwrap(), path);
+    refresh(siv, path);
+    if !expanded {
+        let _ = siv.focus_name("value");
+    }
+    true
 }
 
-fn change_and_select(
-    siv: &mut Cursive,
-    path: &[PathPart],
-    value: Option<NickelValue>,
-    selection: &[PathPart],
-    focus: &str,
-) -> bool {
+fn set_definition(siv: &mut Cursive, path: &[PathPart], value: Option<NickelValue>) -> bool {
     let state = siv.user_data::<Session>().unwrap();
     let mut candidate = state.definitions.clone();
     if let Err(error) = update_profile(&mut candidate, &state.options, path, value) {
@@ -603,8 +700,6 @@ fn change_and_select(
             }
         }
     }
-    refresh(siv, selection);
-    let _ = siv.focus_name(focus);
     true
 }
 
@@ -615,7 +710,7 @@ enum ArrayEdit {
 
 fn edit_array(siv: &mut Cursive, path: &[PathPart], edit: ArrayEdit) {
     let state = siv.user_data::<Session>().unwrap();
-    let Some(Node::Array(array)) = option_at(&state.options, path) else {
+    let Some(Node::Array(array)) = option_at(&state.options, path_keys(path)) else {
         return;
     };
     let items = lookup(&state.definitions, path)
@@ -642,17 +737,28 @@ fn edit_array(siv: &mut Cursive, path: &[PathPart], edit: ArrayEdit) {
         }
         ArrayEdit::Remove(index) => {
             items.remove(index);
-            index.min(items.len().saturating_sub(1))
+            index
         }
     };
+    if !set_definition(siv, path, Some(array_value(items))) {
+        return;
+    }
+
+    let state = siv.user_data::<Session>().unwrap();
+    let keys: Vec<_> = path_keys(path).cloned().collect();
+    // Array indexes can now refer to other elements.
+    state.expanded.retain(|branch| !branch.starts_with(&keys));
     let mut selection = path.to_vec();
-    if !items.is_empty() {
+    if let Some(Node::Array(array)) = option_at(&state.options, keys.iter())
+        && !array.children.is_empty()
+    {
         selection.push(PathPart {
-            key: PathKey::Index(index),
+            key: PathKey::Index(index.min(array.children.len() - 1)),
             optional: false,
         });
+        state.expanded.insert(keys);
     }
-    change_and_select(siv, path, Some(array_value(items)), &selection, "options");
+    refresh(siv, &selection);
 }
 
 fn show_error(siv: &mut Cursive, error: String) {
@@ -843,6 +949,7 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
         saved: definitions.clone(),
         definitions,
         options,
+        expanded: HashSet::new(),
         written: Vec::new(),
         generation: Arc::clone(&generation),
     });
@@ -882,6 +989,8 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
         )
     };
     let options = OnEventView::new(options)
+        .on_pre_event(Key::Left, collapse_branch)
+        .on_pre_event(Key::Right, expand_branch)
         .on_event(EventTrigger::from_fn(pane_navigation), |_| {})
         .full_screen();
     let separator = Canvas::new(())
@@ -924,6 +1033,7 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
     // Non-breaking spaces keep each shortcut together when the footer wraps.
     let footer = TextView::new(
         [
+            "[←/→] Collapse / Expand",
             "[Enter] Edit / Confirm",
             "[Esc] Back to tree",
             "[F2] Save & generate",
@@ -962,7 +1072,6 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
         }
     });
     refresh(&mut siv, &[]);
-    let _ = siv.focus_name("options");
     siv.try_run().map_err(|error| error.to_string())?;
     Ok(siv.take_user_data::<Session>().unwrap().written)
 }
@@ -971,6 +1080,52 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
 mod tests {
     use super::*;
     use crate::config::{ArraySpec, OptionSpec};
+
+    #[test]
+    fn expanded_rows_replace_their_containers() {
+        let array = |children| {
+            Arc::new(Node::Array(ArraySpec {
+                description: String::new(),
+                children,
+                value: String::new(),
+                element_default: String::new(),
+            }))
+        };
+        let goal = Arc::new(Node::Option(OptionSpec {
+            description: String::new(),
+            value: EditValue::String("gzip_src".into()),
+        }));
+        let build = Arc::new(Node::Section {
+            description: String::new(),
+            children: Options::from([("goals".into(), array(vec![goal]))]),
+        });
+        let options = Options::from([("build".into(), build), ("empty".into(), array(vec![]))]);
+        let labels = |expanded: &HashSet<Vec<PathKey>>| {
+            let mut rows = Vec::new();
+            append_rows(
+                &mut rows,
+                &options,
+                &[],
+                &NickelValue::empty_record(),
+                expanded,
+            );
+            rows.iter()
+                .map(|row| row_label(row, 80).source().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let build = PathKey::Field("build".into());
+        let goals = PathKey::Field("goals".into());
+        let mut expanded = HashSet::new();
+
+        assert_eq!(labels(&expanded), ["build {} >", "empty []"]);
+        expanded.insert(vec![build.clone()]);
+        assert_eq!(labels(&expanded), ["build.goals [] >", "empty []"]);
+        expanded.insert(vec![build, goals]);
+        assert_eq!(
+            labels(&expanded),
+            [r#"build.goals.0: "gzip_src""#, "empty []"]
+        );
+    }
 
     #[test]
     fn row_summary_preserves_the_path_and_marks_shortened_values() {

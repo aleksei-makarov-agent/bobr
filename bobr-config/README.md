@@ -9,7 +9,9 @@ mismatches before writing.
 
 Run `bobr-config [--work-dir DIR] project.ncl` to edit a configuration.
 The tree shows full option paths and current values. Select an option to
-see its documentation above the editor.
+see its documentation above the editor. Records and nonempty arrays start
+collapsed. **Right** replaces a container row with its children. **Left**
+returns to the nearest container row and its actions.
 **Save and generate** writes the project's output files and saves edits to
 the sibling `project.values.ncl` when its values change. Reset removes an
 explicit value for fields other than the two required launch paths.
