@@ -8,6 +8,8 @@ the bundled library. The command fills in missing files and reports any
 mismatches before writing.
 
 Run `bobr-config [--work-dir DIR] project.ncl` to edit a configuration.
+The tree shows full option paths and current values. Select an option to
+see its documentation above the editor.
 **Save and generate** writes the project's output files and saves edits to
 the sibling `project.values.ncl` when its values change. Reset removes an
 explicit value for fields other than the two required launch paths.

@@ -30,7 +30,10 @@ pub(crate) enum Node {
         children: Option<Options>,
     },
     Array(ArraySpec),
-    Section(Options),
+    Section {
+        description: String,
+        children: Options,
+    },
 }
 
 pub(crate) struct ArraySpec {
@@ -298,7 +301,7 @@ fn read_options(
             &path,
             metadata.doc().unwrap_or_default(),
         )?;
-        if matches!(&node, Node::Section(children) if children.is_empty()) {
+        if matches!(&node, Node::Section { children, .. } if children.is_empty()) {
             continue;
         }
         options.insert(name.label().to_owned(), Arc::new(node));
@@ -358,7 +361,10 @@ fn read_node(
                 return Err(format!("Editable dictionary at `{path}`"));
             }
         }
-        Ok(Node::Section(read_options(program, value, path)?))
+        Ok(Node::Section {
+            description: description.to_owned(),
+            children: read_options(program, value, path)?,
+        })
     } else {
         let value = EditValue::from_nickel(value)
             .ok_or_else(|| format!("Unsupported editable value at `{path}`"))?;
@@ -826,7 +832,10 @@ mod tests {
             .unwrap();
 
         assert_eq!(options.keys().collect::<Vec<_>>(), ["meta", "settings"]);
-        let Node::Section(settings) = options["settings"].as_ref() else {
+        let Node::Section {
+            children: settings, ..
+        } = options["settings"].as_ref()
+        else {
             panic!("settings should be a section");
         };
         let Node::Array(hosts) = settings["hosts"].as_ref() else {
@@ -841,7 +850,7 @@ mod tests {
             panic!("peers should be an array");
         };
         assert_eq!(peers.element_default, "{}");
-        let Node::Section(peer) = peers.children[0].as_ref() else {
+        let Node::Section { children: peer, .. } = peers.children[0].as_ref() else {
             panic!("peer should be a record");
         };
         assert!(matches!(

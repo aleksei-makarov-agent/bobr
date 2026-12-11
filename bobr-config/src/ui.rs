@@ -2,7 +2,7 @@ mod terminal;
 
 use crate::GENERATING;
 use crate::config::{
-    Config, EditValue, Node, OptionSpec, Options, read_editor_data, record_field, set_record_field,
+    Config, EditValue, Node, Options, read_editor_data, record_field, set_record_field,
 };
 use cursive::align::HAlign;
 use cursive::event::{Event, EventResult, EventTrigger, Key};
@@ -20,6 +20,7 @@ use cursive::views::{
 use cursive::{Cursive, CursiveRunnable, View};
 use indicatif::ProgressStyle;
 use nickel_lang_core::eval::value::NickelValue;
+use nickel_lang_core::pretty::ident_quoted;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -29,6 +30,8 @@ use std::time::Instant;
 struct Row {
     path: Vec<PathPart>,
     node: Arc<Node>,
+    name: String,
+    value: Option<EditValue>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -156,7 +159,7 @@ fn option_at<'a>(options: &'a Options, path: &[PathPart]) -> Option<&'a Node> {
         .try_fold(options.get(name)?.as_ref(), |node, part| {
             match (node, &part.key) {
                 (
-                    Node::Section(children)
+                    Node::Section { children, .. }
                     | Node::OptionalRecord {
                         children: Some(children),
                         ..
@@ -193,65 +196,143 @@ fn update_profile(
     Ok(())
 }
 
-fn append_rows(rows: &mut Vec<Row>, options: &Options, path: &[PathPart]) {
+fn append_rows(
+    rows: &mut Vec<Row>,
+    options: &Options,
+    path: &[PathPart],
+    definitions: &NickelValue,
+) {
     for (name, node) in options {
-        append_row(rows, path, PathKey::Field(name.clone()), node);
+        append_row(rows, path, PathKey::Field(name.clone()), node, definitions);
     }
 }
 
-fn append_row(rows: &mut Vec<Row>, path: &[PathPart], key: PathKey, node: &Arc<Node>) {
+fn append_row(
+    rows: &mut Vec<Row>,
+    path: &[PathPart],
+    key: PathKey,
+    node: &Arc<Node>,
+    definitions: &NickelValue,
+) {
     let mut child = path.to_vec();
     child.push(PathPart {
         key,
         optional: matches!(node.as_ref(), Node::OptionalRecord { .. }),
     });
+    let name = child
+        .iter()
+        .map(|part| match &part.key {
+            PathKey::Field(name) if name.chars().any(char::is_control) => format!("{name:?}"),
+            PathKey::Field(name) => ident_quoted(name.as_str()),
+            PathKey::Index(index) => index.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(".");
+    let value = match node.as_ref() {
+        Node::Option(spec) => Some(
+            lookup(definitions, &child)
+                .and_then(EditValue::from_nickel)
+                .unwrap_or_else(|| spec.value.clone()),
+        ),
+        _ => None,
+    };
     rows.push(Row {
         path: child.clone(),
         node: Arc::clone(node),
+        name,
+        value,
     });
     match node.as_ref() {
-        Node::Section(children)
+        Node::Section { children, .. }
         | Node::OptionalRecord {
             children: Some(children),
             ..
-        } => append_rows(rows, children, &child),
+        } => append_rows(rows, children, &child, definitions),
         Node::Array(array) => {
             for (index, item) in array.children.iter().enumerate() {
-                append_row(rows, &child, PathKey::Index(index), item);
+                append_row(rows, &child, PathKey::Index(index), item, definitions);
             }
         }
         _ => (),
     }
 }
 
-fn row_label(row: &Row, width: usize) -> StyledString {
-    let (name, parents) = row.path.split_last().expect("option path is nonempty");
-    let indent = "  ".repeat(parents.len());
-    let name = match &name.key {
-        PathKey::Field(name) => format!("{indent}{name}"),
-        PathKey::Index(index) => format!("{indent}{index}"),
-    };
-    let description = match row.node.as_ref() {
-        Node::Section(_) => return StyledString::styled(name, Effect::Bold),
-        Node::Option(spec) => &spec.description,
-        Node::OptionalRecord { description, .. } => description,
-        Node::Array(array) => &array.description,
-    };
-
-    let mut label = StyledString::plain(name);
-    let separator = StyledString::plain(" — ");
-    let available = width.saturating_sub(label.width() + separator.width());
-    if available > 0 && !description.trim().is_empty() {
-        let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
-        let description = if simple_prefix(&description, available).length == description.len() {
-            description
-        } else {
-            let prefix = simple_prefix(&description, available - 1);
-            format!("{}…", description[..prefix.length].trim_end())
-        };
-        label.append(separator);
-        label.append_styled(description, ColorStyle::front(PaletteColor::Secondary));
+fn shorten_end(text: &str, width: usize) -> String {
+    if simple_prefix(text, width).length == text.len() {
+        text.to_owned()
+    } else if width == 0 {
+        String::new()
+    } else {
+        let prefix = simple_prefix(text, width - 1);
+        format!("{}…", &text[..prefix.length])
     }
+}
+
+fn string_preview(text: &str, width: usize) -> String {
+    let quoted = format!("{text:?}");
+    if simple_prefix(&quoted, width).length == quoted.len() {
+        return quoted;
+    }
+    if width < 3 {
+        return shorten_end(&quoted, width.min(1));
+    }
+
+    // Cut the original string so the preview never splits an escape sequence.
+    let mut available = width - 3;
+    loop {
+        let prefix = simple_prefix(text, available);
+        if prefix.width == 0 {
+            return "\"\"…".to_owned();
+        }
+        let preview = format!("{:?}…", &text[..prefix.length]);
+        if simple_prefix(&preview, width).length == preview.len() {
+            return preview;
+        }
+        available = prefix.width - 1;
+    }
+}
+
+fn row_label(row: &Row, width: usize) -> StyledString {
+    if width == 0 {
+        return StyledString::new();
+    }
+    let name = simple_suffix(&row.name, width);
+    let shown_name = if name.length == row.name.len() {
+        row.name.clone()
+    } else {
+        let suffix = simple_suffix(&row.name, width - 1);
+        format!("…{}", &row.name[row.name.len() - suffix.length..])
+    };
+    let mut label = if matches!(row.node.as_ref(), Node::Section { .. }) {
+        StyledString::styled(shown_name, Effect::Bold)
+    } else {
+        StyledString::plain(shown_name)
+    };
+    if name.length != row.name.len() {
+        return label;
+    }
+
+    let available = width - name.width;
+    let summary = match row.node.as_ref() {
+        Node::Section { .. } => shorten_end(" {}", available),
+        Node::Array(_) => shorten_end(" []", available),
+        Node::OptionalRecord { children, .. } => {
+            shorten_end(if children.is_some() { " ? {}" } else { " ?" }, available)
+        }
+        Node::Option(_) if available < 3 => shorten_end(": …", available),
+        Node::Option(_) => {
+            let value_width = available - 2;
+            let value = match row.value.as_ref().expect("scalar row has a value") {
+                EditValue::Bool(value) => {
+                    shorten_end(if *value { "true" } else { "false" }, value_width)
+                }
+                EditValue::String(value) => string_preview(value, value_width),
+                EditValue::Number(value) => shorten_end(value, value_width),
+            };
+            format!(": {value}")
+        }
+    };
+    label.append_styled(summary, ColorStyle::front(PaletteColor::Secondary));
     label
 }
 
@@ -260,16 +341,27 @@ fn selected(siv: &mut Cursive) -> Option<Arc<Row>> {
         .flatten()
 }
 
-fn input_value(state: &Session, path: &[PathPart], option: &OptionSpec) -> EditValue {
-    lookup(&state.definitions, path)
-        .and_then(EditValue::from_nickel)
-        .unwrap_or_else(|| option.value.clone())
-}
-
 fn describe(siv: &mut Cursive, row: Option<&Row>) {
     let mut details = LinearLayout::vertical();
     if let Some(row) = row {
-        let is_section = matches!(row.node.as_ref(), Node::Section(_));
+        let description = match row.node.as_ref() {
+            Node::Section { description, .. } | Node::OptionalRecord { description, .. } => {
+                description
+            }
+            Node::Option(spec) => &spec.description,
+            Node::Array(array) => &array.description,
+        };
+        let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
+        details.add_child(
+            Canvas::new(description)
+                .with_draw(|text, printer| {
+                    printer.with_color(ColorStyle::front(PaletteColor::Secondary), |printer| {
+                        printer.print((0, 0), &shorten_end(text, printer.size.x));
+                    });
+                })
+                .fixed_height(1),
+        );
+        let is_section = matches!(row.node.as_ref(), Node::Section { .. });
         let item_index = match row.path.last().map(|part| &part.key) {
             Some(PathKey::Index(index)) => Some(*index),
             _ => None,
@@ -305,9 +397,10 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                             .with_name("value"),
                     );
                 }
-                Node::Option(spec) => {
-                    add_value_editor(&mut details, input_value(state, &row.path, spec))
-                }
+                Node::Option(_) => add_value_editor(
+                    &mut details,
+                    row.value.clone().expect("scalar row has a value"),
+                ),
                 Node::Array(array) => {
                     let path = row.path.clone();
                     let index = array.children.len();
@@ -318,7 +411,7 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                         .with_name("value"),
                     );
                 }
-                Node::Section(_) => (),
+                Node::Section { .. } => (),
             }
             if let Some(index) = item_index {
                 let parent = &row.path[..row.path.len() - 1];
@@ -408,7 +501,7 @@ fn update_status(siv: &mut Cursive) {
 fn refresh(siv: &mut Cursive, selected_path: &[PathPart]) {
     let state = siv.user_data::<Session>().unwrap();
     let mut rows = Vec::new();
-    append_rows(&mut rows, &state.options, &[]);
+    append_rows(&mut rows, &state.options, &[], &state.definitions);
     siv.call_on_name("options", |view: &mut SelectView<Row>| {
         view.clear();
         view.add_all(
@@ -526,21 +619,17 @@ fn show_error(siv: &mut Cursive, error: String) {
 
 fn draft(siv: &mut Cursive) -> Option<(Vec<PathPart>, EditValue)> {
     let row = selected(siv)?;
-    let Node::Option(option) = row.node.as_ref() else {
-        return None;
-    };
-    let state = siv.user_data::<Session>().unwrap();
-    let current = input_value(state, &row.path, option);
+    let current = row.value.as_ref()?;
     let value = if let EditValue::Bool(before) = current {
         let after = siv.call_on_name("value", |view: &mut Checkbox| view.is_checked())?;
-        (before != after).then_some(EditValue::Bool(after))
+        (*before != after).then_some(EditValue::Bool(after))
     } else {
         let after = siv.call_on_name("value", |view: &mut EditView| view.get_content())?;
         match current {
-            EditValue::String(before) if before != *after => {
+            EditValue::String(before) if before != after.as_str() => {
                 Some(EditValue::String(after.to_string()))
             }
-            EditValue::Number(before) if before != *after => {
+            EditValue::Number(before) if before != after.as_str() => {
                 Some(EditValue::Number(after.to_string()))
             }
             _ => None,
@@ -567,7 +656,9 @@ fn apply(siv: &mut Cursive) -> bool {
 }
 
 fn reset(siv: &mut Cursive) {
-    if let Some(row) = selected(siv).filter(|row| !matches!(row.node.as_ref(), Node::Section(_))) {
+    if let Some(row) =
+        selected(siv).filter(|row| !matches!(row.node.as_ref(), Node::Section { .. }))
+    {
         change(siv, &row.path, None);
     }
 }
@@ -743,7 +834,7 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
         .fixed_height(1);
     let details = PaddedView::lrtb(0, 0, 1, 1, LinearLayout::vertical().with_name("details"))
         .full_width()
-        .fixed_height(5);
+        .fixed_height(6);
     let details =
         OnEventView::new(details).on_event(EventTrigger::from_fn(pane_navigation), |_| {});
     let entry = title.to_owned();
@@ -820,6 +911,28 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::{ArraySpec, OptionSpec};
+
+    #[test]
+    fn row_summary_preserves_the_path_and_marks_shortened_values() {
+        let value = EditValue::String("ab\"界def".into());
+        let row = Row {
+            path: Vec::new(),
+            node: Arc::new(Node::Option(OptionSpec {
+                description: String::new(),
+                value: value.clone(),
+            })),
+            name: "build.goals.0".into(),
+            value: Some(value),
+        };
+
+        assert_eq!(
+            row_label(&row, 40).source(),
+            r#"build.goals.0: "ab\"界def""#
+        );
+        assert_eq!(row_label(&row, 21).source(), "build.goals.0: \"ab\"…");
+        assert_eq!(row_label(&row, 8).source(), "…goals.0");
+    }
 
     #[test]
     fn editing_and_resetting_a_child_preserves_the_optional_record() {
@@ -850,7 +963,6 @@ mod tests {
 
     #[test]
     fn editing_an_inherited_array_item_preserves_siblings() {
-        use crate::config::ArraySpec;
         let children = ["first", "second"].map(|value| {
             Arc::new(Node::Option(OptionSpec {
                 description: String::new(),
