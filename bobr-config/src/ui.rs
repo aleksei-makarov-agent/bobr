@@ -2,7 +2,8 @@ mod terminal;
 
 use crate::GENERATING;
 use crate::config::{
-    Config, EditValue, Node, Options, read_editor_data, record_field, set_record_field,
+    Config, EditValue, Node, OptionalScalar, Options, optional_payload, read_editor_data,
+    record_field, set_record_field, some,
 };
 use cursive::align::HAlign;
 use cursive::event::{Event, EventResult, EventTrigger, Key};
@@ -66,15 +67,6 @@ struct SaveResult {
     outputs: Result<Vec<PathBuf>, String>,
 }
 
-fn optional_payload(value: &NickelValue) -> Option<&NickelValue> {
-    let variant = value.as_enum_variant()?;
-    if variant.tag.label() == "Some" {
-        variant.arg.as_ref()
-    } else {
-        None
-    }
-}
-
 fn field_or_item<'a>(record: &'a NickelValue, key: &PathKey) -> Option<&'a NickelValue> {
     match key {
         PathKey::Field(name) => record_field(record, name),
@@ -93,10 +85,6 @@ fn lookup<'a>(record: &'a NickelValue, path: &[PathPart]) -> Option<&'a NickelVa
         }
     })?;
     field_or_item(parent, &last.key)
-}
-
-fn some(value: NickelValue) -> NickelValue {
-    NickelValue::enum_variant_posless("Some", Some(value))
 }
 
 fn update(record: &mut NickelValue, path: &[PathPart], definition: Option<NickelValue>) {
@@ -217,7 +205,10 @@ fn append_row(
     let mut child = path.to_vec();
     child.push(PathPart {
         key,
-        optional: matches!(node.as_ref(), Node::OptionalRecord { .. }),
+        optional: matches!(
+            node.as_ref(),
+            Node::OptionalRecord { .. } | Node::OptionalScalar { .. }
+        ),
     });
     let name = child
         .iter()
@@ -233,6 +224,15 @@ fn append_row(
             lookup(definitions, &child)
                 .and_then(EditValue::from_nickel)
                 .unwrap_or_else(|| spec.value.clone()),
+        ),
+        Node::OptionalScalar {
+            state: OptionalScalar::Set(value),
+            ..
+        } => Some(
+            lookup(definitions, &child)
+                .and_then(optional_payload)
+                .and_then(EditValue::from_nickel)
+                .unwrap_or_else(|| value.clone()),
         ),
         _ => None,
     };
@@ -313,24 +313,36 @@ fn row_label(row: &Row, width: usize) -> StyledString {
     }
 
     let available = width - name.width;
-    let summary = match row.node.as_ref() {
-        Node::Section { .. } => shorten_end(" {}", available),
-        Node::Array(_) => shorten_end(" []", available),
-        Node::OptionalRecord { children, .. } => {
-            shorten_end(if children.is_some() { " ? {}" } else { " ?" }, available)
-        }
-        Node::Option(_) if available < 3 => shorten_end(": …", available),
-        Node::Option(_) => {
-            let value_width = available - 2;
-            let value = match row.value.as_ref().expect("scalar row has a value") {
+    let summary = if let Some(value) = &row.value {
+        let separator = if matches!(row.node.as_ref(), Node::OptionalScalar { .. }) {
+            " ?: "
+        } else {
+            ": "
+        };
+        let value_width = available.saturating_sub(separator.len());
+        if value_width == 0 {
+            shorten_end(&format!("{separator}…"), available)
+        } else {
+            let value = match value {
                 EditValue::Bool(value) => {
                     shorten_end(if *value { "true" } else { "false" }, value_width)
                 }
                 EditValue::String(value) => string_preview(value, value_width),
                 EditValue::Number(value) => shorten_end(value, value_width),
             };
-            format!(": {value}")
+            format!("{separator}{value}")
         }
+    } else {
+        let marker = match row.node.as_ref() {
+            Node::Section { .. } => " {}",
+            Node::Array(_) => " []",
+            Node::OptionalRecord {
+                children: Some(_), ..
+            } => " ? {}",
+            Node::OptionalRecord { .. } | Node::OptionalScalar { .. } => " ?",
+            Node::Option(_) => unreachable!("scalar row has a value"),
+        };
+        shorten_end(marker, available)
     };
     label.append_styled(summary, ColorStyle::front(PaletteColor::Secondary));
     label
@@ -341,13 +353,37 @@ fn selected(siv: &mut Cursive) -> Option<Arc<Row>> {
         .flatten()
 }
 
+fn option_toggle(
+    path: Vec<PathPart>,
+    name: &'static str,
+    checked: bool,
+    replacement: impl Fn() -> Result<NickelValue, String> + Send + Sync + 'static,
+) -> impl View {
+    Checkbox::labelled("Set")
+        .with_checked(checked)
+        .on_change(move |s, _| {
+            match replacement() {
+                Ok(value) => {
+                    if change(s, &path, Some(value)) {
+                        return;
+                    }
+                }
+                Err(error) => show_error(s, error),
+            }
+            s.call_on_name(name, |checkbox: &mut Checkbox| {
+                checkbox.set_checked(checked)
+            });
+        })
+        .with_name(name)
+}
+
 fn describe(siv: &mut Cursive, row: Option<&Row>) {
     let mut details = LinearLayout::vertical();
     if let Some(row) = row {
         let description = match row.node.as_ref() {
-            Node::Section { description, .. } | Node::OptionalRecord { description, .. } => {
-                description
-            }
+            Node::Section { description, .. }
+            | Node::OptionalRecord { description, .. }
+            | Node::OptionalScalar { description, .. } => description,
             Node::Option(spec) => &spec.description,
             Node::Array(array) => &array.description,
         };
@@ -378,25 +414,40 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
             match row.node.as_ref() {
                 Node::OptionalRecord { children, .. } => {
                     let checked = children.is_some();
-                    let path = row.path.clone();
-                    details.add_child(
-                        Checkbox::labelled("Set")
-                            .with_checked(checked)
-                            .on_change(move |s, enabled| {
-                                let value = if enabled {
-                                    some(NickelValue::empty_record())
-                                } else {
-                                    NickelValue::enum_tag_posless("None")
-                                };
-                                if !change(s, &path, Some(value)) {
-                                    s.call_on_name("value", |checkbox: &mut Checkbox| {
-                                        let _ = checkbox.set_checked(checked);
-                                    });
-                                }
+                    details.add_child(option_toggle(
+                        row.path.clone(),
+                        "value",
+                        checked,
+                        move || {
+                            Ok(if checked {
+                                NickelValue::enum_tag_posless("None")
+                            } else {
+                                some(NickelValue::empty_record())
                             })
-                            .with_name("value"),
-                    );
+                        },
+                    ));
                 }
+                Node::OptionalScalar { state, .. } => match state {
+                    OptionalScalar::Set(_) => {
+                        add_value_editor(
+                            &mut details,
+                            row.value.clone().expect("set scalar row has a value"),
+                        );
+                        actions.add_child(option_toggle(row.path.clone(), "set", true, || {
+                            Ok(NickelValue::enum_tag_posless("None"))
+                        }));
+                    }
+                    OptionalScalar::Unset(initial) => {
+                        details.add_child(DummyView.fixed_height(1));
+                        let initial = initial.clone();
+                        actions.add_child(option_toggle(
+                            row.path.clone(),
+                            "value",
+                            false,
+                            move || initial.clone().and_then(read_editor_data),
+                        ));
+                    }
+                },
                 Node::Option(_) => add_value_editor(
                     &mut details,
                     row.value.clone().expect("scalar row has a value"),
@@ -640,7 +691,15 @@ fn draft(siv: &mut Cursive) -> Option<(Vec<PathPart>, EditValue)> {
 
 fn parsed_draft(siv: &mut Cursive) -> Result<Option<(Vec<PathPart>, NickelValue)>, String> {
     draft(siv)
-        .map(|(path, value)| value.into_nickel().map(|value| (path, value)))
+        .map(|(path, value)| {
+            let value = value.into_nickel()?;
+            let value = if path.last().is_some_and(|part| part.optional) {
+                some(value)
+            } else {
+                value
+            };
+            Ok((path, value))
+        })
         .transpose()
 }
 

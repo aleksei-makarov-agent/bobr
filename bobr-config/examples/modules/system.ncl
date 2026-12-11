@@ -1,16 +1,42 @@
 let Module = import "../lib/module.ncl" in
+let { Option } = import "../lib/option.ncl" in
+let WithDefault = fun T initial =>
+  std.contract.custom (fun label value =>
+    std.contract.check T label (if value == null then initial else value)
+  )
+in
+let Swappiness =
+  std.contract.all_of [
+    std.number.Nat,
+    std.contract.from_predicate (fun value => value <= 200),
+  ]
+in
 {
   Schema.system = {
     hostname | String | doc "Hostname of the guest system." | default = "bobr",
-    locale   | String | doc "Default locale of the guest system." | default = "C.UTF-8",
+    locale | String | doc "Default locale of the guest system." | default = "C.UTF-8",
+    login_banner
+      | Option (WithDefault String "Welcome to Bobr.")
+      | doc "Message displayed before the guest console login prompt."
+      | default
+      = 'None,
+    swappiness
+      | Option (WithDefault Swappiness 30)
+      | doc "Override Linux vm.swappiness with an integer from 0 to 200."
+      | default
+      = 'None,
     packages | Array String | doc "Guest packages to install in addition to those supplied by modules." | default = [],
     packages_contributions | { _ : Array String } | not_exported | default = {},
     enabled_units | Array String | doc "Systemd units to enable in addition to those enabled by modules." | default = [],
     enabled_units_contributions | { _ : Array String } | not_exported | default = {},
-    files | Array {
-      path | String | doc "Path relative to the guest root." | default = "etc/custom.conf",
-      content | String | doc "Text to write to the file." | default = "",
-    } | doc "Additional guest files." | default = [],
+    files
+      | Array {
+        path | String | doc "Path relative to the guest root." | default = "etc/custom.conf",
+        content | String | doc "Text to write to the file." | default = "",
+      }
+      | doc "Additional guest files."
+      | default
+      = [],
     files_contributions | { _ : String } | not_exported | default = {},
   },
 
@@ -23,8 +49,24 @@ let Module = import "../lib/module.ncl" in
         "etc/hostname" = "%{config.system.hostname}\n",
         "etc/locale.conf" = "LANG=%{config.system.locale}\n",
       }
-      & (config.system.files
+      & (
+        config.system.files
         |> std.array.map (fun { path, content } => { field = path, value = content })
-        |> std.record.from_array),
+        |> std.record.from_array
+      )
+      & (
+        config.system.login_banner
+        |> match {
+          'None => {},
+          'Some text => { "etc/issue" = "%{text}\n" },
+        }
+      )
+      & (
+        config.system.swappiness
+        |> match {
+          'None => {},
+          'Some value => { "etc/sysctl.d/90-swappiness.conf" = "vm.swappiness = %{std.to_string value}\n" },
+        }
+      ),
   },
 } | Module

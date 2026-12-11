@@ -67,13 +67,13 @@ Output = { path, format, content, executable? }
   depending on the element type. For records, Nickel fills fields from the
   element contract. For example, `Array { port | Port | default = 22 }`
   adds a record whose port defaults to 22.
-- Use `field | Option T` from `lib/option.ncl` for an editable
-  optional record. The editor shows a **Set** checkbox and expands the record
-  when checked. Use `'None` or `'Some {}` for the option's default, with
-  defaults for needed fields in the payload contract.
-- The profile uses `'None` for an explicitly unset option and `'Some { ... }`
-  for a set option. `'Some {}` enables the option with its defaults. Reset
-  removes the selected override.
+- Use `field | Option T` from `lib/option.ncl` for optional records, strings,
+  numbers, and booleans. **Set** enables the record with its field defaults or
+  starts the scalar at `""`, `0`, or `false`. To supply another initial value,
+  use a module-local payload contract that fills and checks a `null` payload.
+  See [`examples/modules/system.ncl`](examples/modules/system.ncl).
+- The profile uses `'None` for an explicitly unset option and `'Some value`
+  for a set option. Reset removes the selected override.
 - `outputs` describes the files to generate. The project supplies an
   absolute `path` for each file. The generator creates missing parent
   directories and evaluates `content` at generation time. Format `text`

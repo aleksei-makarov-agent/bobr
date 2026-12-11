@@ -29,11 +29,20 @@ pub(crate) enum Node {
         description: String,
         children: Option<Options>,
     },
+    OptionalScalar {
+        description: String,
+        state: OptionalScalar,
+    },
     Array(ArraySpec),
     Section {
         description: String,
         children: Options,
     },
+}
+
+pub(crate) enum OptionalScalar {
+    Set(EditValue),
+    Unset(Result<String, String>),
 }
 
 pub(crate) struct ArraySpec {
@@ -94,6 +103,19 @@ impl EditValue {
                 Ok(NickelValue::number_posless(number))
             }
         }
+    }
+}
+
+pub(crate) fn some(value: NickelValue) -> NickelValue {
+    NickelValue::enum_variant_posless("Some", Some(value))
+}
+
+pub(crate) fn optional_payload(value: &NickelValue) -> Option<&NickelValue> {
+    let variant = value.as_enum_variant()?;
+    if variant.tag.label() == "Some" {
+        variant.arg.as_ref()
+    } else {
+        None
     }
 }
 
@@ -319,20 +341,39 @@ fn read_node(
 ) -> Result<Node, String> {
     if let Some(variant) = value.as_enum_variant()
         && matches!(variant.tag.label(), "None" | "Some")
-        && is_optional_record(program, contracts)?
+        && let Some(payload) = optional_payload_kind(program, contracts)?
     {
-        let children = variant
-            .arg
-            .as_ref()
-            .map(|arg| {
-                let record = eval_value(program, arg.clone())?;
-                read_options(program, &record, path)
-            })
-            .transpose()?;
-        Ok(Node::OptionalRecord {
-            description: description.to_owned(),
-            children,
-        })
+        let current = variant.arg.as_ref();
+        match payload {
+            OptionalPayload::Record => {
+                let children = current
+                    .map(|arg| {
+                        let record = eval_value(program, arg.clone())?;
+                        read_options(program, &record, path)
+                    })
+                    .transpose()?;
+                Ok(Node::OptionalRecord {
+                    description: description.to_owned(),
+                    children,
+                })
+            }
+            OptionalPayload::Scalar(default) => {
+                let state = if let Some(current) = current {
+                    let value = eval_value(program, current.clone())?;
+                    OptionalScalar::Set(EditValue::from_nickel(&value).ok_or_else(|| {
+                        format!("Unsupported value inside optional scalar `{path}`")
+                    })?)
+                } else {
+                    OptionalScalar::Unset(optional_scalar_initial(
+                        program, contracts, path, default,
+                    ))
+                };
+                Ok(Node::OptionalScalar {
+                    description: description.to_owned(),
+                    state,
+                })
+            }
+        }
     } else if let Some(array) = value.as_array() {
         let array = array.into_opt();
         let item_contracts = array.map_or(&[][..], |array| array.pending_contracts.as_slice());
@@ -375,6 +416,36 @@ fn read_node(
     }
 }
 
+fn scalar_default(ty: &Type) -> Option<NickelValue> {
+    match ty.typ {
+        TypeF::Bool => Some(NickelValue::bool_false()),
+        TypeF::Number => Some(NickelValue::number_posless(0)),
+        TypeF::String => Some(NickelValue::string_posless("")),
+        _ => None,
+    }
+}
+
+fn optional_scalar_initial(
+    program: &mut Program<CacheImpl>,
+    contracts: &[RuntimeContract],
+    path: &str,
+    default: Option<NickelValue>,
+) -> Result<String, String> {
+    // A module can provide an initial value by replacing a null payload.
+    let seed = some(default.unwrap_or_else(NickelValue::null));
+    let checked =
+        RuntimeContract::apply_all(seed.clone(), contracts.iter().cloned(), seed.pos_idx());
+    let initial = force_data(program, checked)
+        .map_err(|error| format!("Cannot set `{path}` with its initial value.\n\n{error}"))?;
+    if optional_payload(&initial)
+        .and_then(EditValue::from_nickel)
+        .is_none()
+    {
+        return Err(format!("Expected a scalar initial value for `{path}`"));
+    }
+    Ok(initial.to_string())
+}
+
 fn array_element_default(
     program: &mut Program<CacheImpl>,
     contracts: &[RuntimeContract],
@@ -384,16 +455,13 @@ fn array_element_default(
     for contract in contracts {
         if let Some(ty) = editable_type(program, contract)? {
             let value = match &ty.typ {
-                TypeF::Bool => Some(NickelValue::bool_false()),
-                TypeF::Number => Some(NickelValue::number_posless(0)),
-                TypeF::String => Some(NickelValue::string_posless("")),
                 TypeF::Record(_) => Some(NickelValue::empty_record()),
                 TypeF::Array(_) => Some(NickelValue::array_posless(Default::default(), Vec::new())),
                 TypeF::Dict { .. } => return Err(format!("Editable dictionary at `{path}[]`")),
                 TypeF::Enum(_) if option_payload_type(&ty).is_some() => {
                     Some(NickelValue::enum_tag_posless("None"))
                 }
-                _ => None,
+                _ => scalar_default(&ty),
             };
             inferred = inferred.or(value);
         } else if eval_value(program, contract.contract.clone())?
@@ -447,10 +515,16 @@ fn option_payload_type(typ: &Type) -> Option<Box<Type>> {
     }
 }
 
-fn is_optional_record(
+enum OptionalPayload {
+    Record,
+    Scalar(Option<NickelValue>),
+}
+
+fn optional_payload_kind(
     program: &mut Program<CacheImpl>,
     contracts: &[RuntimeContract],
-) -> Result<bool, String> {
+) -> Result<Option<OptionalPayload>, String> {
+    let mut opaque = false;
     for contract in contracts {
         let payload = editable_type(program, contract)?
             .as_ref()
@@ -458,29 +532,36 @@ fn is_optional_record(
         let Some(payload) = payload else {
             continue;
         };
-        match payload.typ {
-            TypeF::Record(_) => return Ok(true),
+        let payload = match &payload.typ {
             TypeF::Contract(expression) => {
                 // A parameterized Option captures its payload contract in the evaluated thunk.
-                let mut closure = Closure::from(expression);
+                let mut closure = Closure::from(expression.clone());
                 if let Some(thunk) = contract.contract.as_thunk() {
                     closure.env = thunk.get_owned().env;
                 }
                 let value = program
                     .eval_closure(closure)
                     .map_err(|error| nickel_error(program, error.into()))?;
-                if value.as_record().is_some()
-                    || value
-                        .as_type()
-                        .is_some_and(|data| matches!(data.typ.typ, TypeF::Record(_)))
-                {
-                    return Ok(true);
+                if value.as_record().is_some() {
+                    return Ok(Some(OptionalPayload::Record));
                 }
+                let Some(value) = value.as_type() else {
+                    opaque = true;
+                    continue;
+                };
+                value.typ.clone()
             }
-            _ => (),
+            _ => *payload,
+        };
+        if matches!(payload.typ, TypeF::Record(_)) {
+            return Ok(Some(OptionalPayload::Record));
         }
+        if let Some(default) = scalar_default(&payload) {
+            return Ok(Some(OptionalPayload::Scalar(Some(default))));
+        }
+        opaque |= matches!(payload.typ, TypeF::Dyn);
     }
-    Ok(false)
+    Ok(opaque.then_some(OptionalPayload::Scalar(None)))
 }
 
 fn eval_value(program: &mut Program<CacheImpl>, value: NickelValue) -> Result<NickelValue, String> {
@@ -937,6 +1018,79 @@ mod tests {
         ] {
             assert!(number(input).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn optional_scalars_keep_outer_and_payload_defaults_separate() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("settings.ncl");
+        let option = Path::new(env!("CARGO_MANIFEST_DIR")).join("lib/option.ncl");
+        fs::write(
+            &entry,
+            format!(
+                "let {{ Option }} = import {} in\n{}",
+                nickel_path(&option).unwrap(),
+                r#"
+                let WithDefault = fun T initial =>
+                  std.contract.custom (fun label value =>
+                    std.contract.check T label (if value == null then initial else value)
+                  )
+                in
+                let Port = std.contract.from_predicate (fun n =>
+                  std.is_number n && std.number.is_integer n && n >= 1 && n <= 65535
+                ) in
+                {
+                  evaluate = fun definitions => {
+                    config = {
+                      name | Option String | default = 'None,
+                      count | Option Number | default = 'None,
+                      flag | Option Bool | default = 'None,
+                      port | Option (WithDefault Port 443) | default = 'None,
+                      invalid | Option (WithDefault Port 0) | default = 'None,
+                      name_server | Option (WithDefault String "dns.local") | default = 'None,
+                      inherited_port | Option Port | default = 'Some 8443,
+                    } & definitions,
+                    outputs = [],
+                  },
+                }
+                "#,
+            ),
+        )
+        .unwrap();
+        let config = Config::new(&entry, None).unwrap();
+        let definitions = config.load().unwrap();
+        let options = config.evaluate(&definitions.to_string()).unwrap();
+        for (name, expected) in [
+            ("name", r#"'Some """#),
+            ("count", "'Some 0"),
+            ("flag", "'Some false"),
+            ("port", "'Some 443"),
+            ("name_server", r#"'Some "dns.local""#),
+        ] {
+            assert!(matches!(
+                options[name].as_ref(),
+                Node::OptionalScalar { state: OptionalScalar::Unset(Ok(initial)), .. }
+                if initial == expected
+            ));
+        }
+        assert!(matches!(
+            options["invalid"].as_ref(),
+            Node::OptionalScalar { state: OptionalScalar::Unset(Err(error)), .. }
+            if error.contains("Cannot set `invalid`")
+        ));
+        assert!(matches!(
+            options["inherited_port"].as_ref(),
+            Node::OptionalScalar { state: OptionalScalar::Set(EditValue::Number(number)), .. }
+            if number == "8443"
+        ));
+
+        let options = config.evaluate("{ port = 'Some null }").unwrap();
+        assert!(matches!(
+            options["port"].as_ref(),
+            Node::OptionalScalar { state: OptionalScalar::Set(EditValue::Number(number)), .. }
+            if number == "443"
+        ));
+        assert!(config.evaluate("{ port = 'Some 0 }").is_err());
     }
 
     #[test]
