@@ -80,7 +80,7 @@ Select the GNOME image for both the build and the runner:
 ```nickel
 {
   bobr.build.goals = ["qemu_gnome_image", "initrd", "linux_bzimage"],
-  bobr.qemu.image = "gnome",
+  bobr.qemu.image = 'gnome,
 }
 ```
 
@@ -430,7 +430,7 @@ qemu_rootfs = prev.qemu_rootfs & {
 This adds `hello` and its runtime dependencies to the image’s root filesystem.
 
 Set `bobr.build.goals` to `["qemu_image", "initrd", "linux_bzimage"]` and
-`bobr.qemu.image` to `"plain"`. Rebuild the image and boot:
+`bobr.qemu.image` to `'plain`. Rebuild the image and boot:
 
 ```sh
 bobr-config --generate ./bobr.ncl

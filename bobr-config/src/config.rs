@@ -10,7 +10,7 @@ use nickel_lang_core::program::{Program, ProgramBuilder};
 use nickel_lang_core::serialize::{self, ExportFormat};
 use nickel_lang_core::term::record::RecordData;
 use nickel_lang_core::term::{MergePriority, RuntimeContract, UnaryOp, make};
-use nickel_lang_core::typ::{Type, TypeF};
+use nickel_lang_core::typ::{EnumRowsIteratorItem, Type, TypeF};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::io::Write as _;
@@ -25,6 +25,7 @@ pub(crate) type Options = BTreeMap<String, Arc<Node>>;
 
 pub(crate) enum Node {
     Option(OptionSpec),
+    Enum(EnumSpec),
     OptionalRecord {
         description: String,
         children: Option<Options>,
@@ -38,6 +39,12 @@ pub(crate) enum Node {
         description: String,
         children: Options,
     },
+}
+
+pub(crate) struct EnumSpec {
+    pub(crate) description: String,
+    pub(crate) tags: Vec<String>,
+    pub(crate) selected: usize,
 }
 
 pub(crate) enum OptionalScalar {
@@ -374,6 +381,21 @@ fn read_node(
                 })
             }
         }
+    } else if let Some(variant) = value.as_enum_variant()
+        && variant.arg.is_none()
+    {
+        let tags = enum_tags(program, contracts)?.ok_or_else(|| {
+            format!("Editable enum `{path}` needs a closed contract containing only tags")
+        })?;
+        let selected = tags
+            .iter()
+            .position(|tag| tag == variant.tag.label())
+            .ok_or_else(|| format!("Current value of `{path}` is outside its enum choices"))?;
+        Ok(Node::Enum(EnumSpec {
+            description: description.to_owned(),
+            tags,
+            selected,
+        }))
     } else if let Some(array) = value.as_array() {
         let array = array.into_opt();
         let item_contracts = array.map_or(&[][..], |array| array.pending_contracts.as_slice());
@@ -502,6 +524,35 @@ fn editable_type(
             .as_type()
             .map(|data| data.typ.clone())),
     }
+}
+
+fn enum_tags(
+    program: &mut Program<CacheImpl>,
+    contracts: &[RuntimeContract],
+) -> Result<Option<Vec<String>>, String> {
+    let mut choices: Option<Vec<String>> = None;
+    for contract in contracts {
+        let Some(TypeF::Enum(rows)) = editable_type(program, contract)?.map(|ty| ty.typ) else {
+            continue;
+        };
+        let tags: Option<Vec<_>> = rows
+            .iter()
+            .map(|row| match row {
+                EnumRowsIteratorItem::Row(row) if row.typ.is_none() => {
+                    Some(row.id.label().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        if let Some(tags) = tags {
+            if let Some(choices) = &mut choices {
+                choices.retain(|tag| tags.contains(tag));
+            } else {
+                choices = Some(tags);
+            }
+        }
+    }
+    Ok(choices)
 }
 
 fn option_payload_type(typ: &Type) -> Option<Box<Type>> {
@@ -1018,6 +1069,42 @@ mod tests {
         ] {
             assert!(number(input).is_err(), "{input}");
         }
+    }
+
+    #[test]
+    fn editor_reads_closed_enum_choices_in_declaration_order() {
+        let source = r#"
+            let Image = [| 'plain, 'gnome, 'custom |] in
+            {
+              qemu.image | Image | [| 'gnome, 'plain |] | default = 'gnome,
+              items | Array { mode | [| 'auto, 'manual |] | default = 'auto } | default = [{}],
+            }
+        "#;
+        let mut program = build_program(
+            ProgramBuilder::new().add_source_string(source.to_owned(), "<enum choices>"),
+        )
+        .unwrap();
+        let config = program.eval().unwrap();
+        let options = read_options(&mut program, &config, "").unwrap();
+        let Node::Section { children, .. } = options["qemu"].as_ref() else {
+            panic!("expected a QEMU section");
+        };
+        let Node::Enum(image) = children["image"].as_ref() else {
+            panic!("expected an image enumeration");
+        };
+        assert_eq!(image.tags, ["plain", "gnome"]);
+        assert_eq!(image.selected, 1);
+
+        let Node::Array(items) = options["items"].as_ref() else {
+            panic!("expected an array");
+        };
+        let Node::Section { children, .. } = items.children[0].as_ref() else {
+            panic!("expected a record item");
+        };
+        assert!(matches!(
+            children["mode"].as_ref(),
+            Node::Enum(mode) if mode.tags == ["auto", "manual"] && mode.selected == 0
+        ));
     }
 
     #[test]

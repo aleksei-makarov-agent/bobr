@@ -2,7 +2,7 @@ mod terminal;
 
 use crate::GENERATING;
 use crate::config::{
-    Config, EditValue, Node, OptionalScalar, Options, optional_payload, read_editor_data,
+    Config, EditValue, EnumSpec, Node, OptionalScalar, Options, optional_payload, read_editor_data,
     record_field, set_record_field, some,
 };
 use cursive::align::HAlign;
@@ -21,7 +21,7 @@ use cursive::views::{
 use cursive::{Cursive, CursiveRunnable, View};
 use indicatif::ProgressStyle;
 use nickel_lang_core::eval::value::NickelValue;
-use nickel_lang_core::pretty::ident_quoted;
+use nickel_lang_core::pretty::{enum_tag_quoted, ident_quoted};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -328,6 +328,14 @@ fn string_preview(text: &str, width: usize) -> String {
     }
 }
 
+fn enum_label(tag: &str) -> String {
+    if tag.is_empty() || tag.chars().any(char::is_control) {
+        format!("{tag:?}")
+    } else {
+        enum_tag_quoted(tag)
+    }
+}
+
 fn row_label(row: &Row, width: usize) -> StyledString {
     if width == 0 {
         return StyledString::new();
@@ -349,7 +357,10 @@ fn row_label(row: &Row, width: usize) -> StyledString {
     }
 
     let available = width - name.width;
-    let summary = if let Some(value) = &row.value {
+    let summary = if let Node::Enum(spec) = row.node.as_ref() {
+        let label = enum_label(&spec.tags[spec.selected]);
+        shorten_end(&format!(": {label}"), available)
+    } else if let Some(value) = &row.value {
         let separator = if matches!(row.node.as_ref(), Node::OptionalScalar { .. }) {
             " ?: "
         } else {
@@ -376,7 +387,7 @@ fn row_label(row: &Row, width: usize) -> StyledString {
                 children: Some(_), ..
             } => " ? {}",
             Node::OptionalRecord { .. } | Node::OptionalScalar { .. } => " ?",
-            Node::Option(_) => unreachable!("scalar row has a value"),
+            Node::Option(_) | Node::Enum(_) => unreachable!("scalar row has a value"),
         };
         if has_children(&row.node) {
             shorten_end(&format!("{marker} >"), available)
@@ -425,6 +436,7 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
             | Node::OptionalRecord { description, .. }
             | Node::OptionalScalar { description, .. } => description,
             Node::Option(spec) => &spec.description,
+            Node::Enum(spec) => &spec.description,
             Node::Array(array) => &array.description,
         };
         let description = description.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -492,6 +504,9 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                     &mut details,
                     row.value.clone().expect("scalar row has a value"),
                 ),
+                Node::Enum(spec) => {
+                    details.add_child(enum_picker(spec, row.path.clone()));
+                }
                 Node::Array(array) => {
                     let path = row.path.clone();
                     let index = array.children.len();
@@ -547,6 +562,24 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
         details.add_child(TextView::new("No editable options."));
     }
     siv.call_on_name("details", |view: &mut LinearLayout| *view = details);
+}
+
+fn enum_picker(spec: &EnumSpec, path: Vec<PathPart>) -> impl View {
+    let selected = spec.selected;
+    let current = spec.tags[selected].clone();
+    let mut picker = SelectView::new()
+        .popup()
+        .decorators("[", " v]")
+        .with_all(spec.tags.iter().map(|tag| (enum_label(tag), tag.clone())))
+        .on_submit(move |s, tag: &str| {
+            if tag != current && !change(s, &path, Some(NickelValue::enum_tag_posless(tag))) {
+                s.call_on_name("value", |picker: &mut SelectView<String>| {
+                    let _ = picker.set_selection(selected);
+                });
+            }
+        });
+    let _ = picker.set_selection(selected);
+    LinearLayout::horizontal().child(picker.with_name("value"))
 }
 
 fn add_value_editor(details: &mut LinearLayout, value: EditValue) {

@@ -40,6 +40,7 @@ Both commands write `examples/machine.json` and the guest files from
 `system.files_contributions` under `examples/etc/`.
 Turn on `openssh` with **Set** to edit its ports and firewall setting.
 Add an item to `system.files` to configure another guest file.
+Choose `diagnostics.journal_storage` to configure how journald stores logs.
 In `machine.json`, enabled optional records appear as objects and disabled
 ones as `null`.
 
@@ -62,6 +63,8 @@ Output = { path, format, content, executable? }
 - The editor shows the saved value or the value from `config`. It accepts
   plain text for strings, number literals for numbers, and checkboxes for
   booleans. Editable dictionaries cause an error.
+- A closed tag enumeration such as `[| 'auto, 'volatile, 'persistent |]`
+  opens a list of choices. The profile stores the selected Nickel tag.
 - Arrays have numbered children. **Add** appends an item, and **Add after**
   and **Remove** act on the selected item. The profile stores the entire
   array. **Reset** on the outer array removes its override.
