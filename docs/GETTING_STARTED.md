@@ -53,7 +53,7 @@ Select the boot artifacts and read prebuilt objects from the public repository:
 ```nickel
 {
   bobr.build.goals = ["qemu_image", "initrd", "linux_bzimage"],
-  bobr.repositories.read = ["public"],
+  bobr.repositories.use = [{ name = "public" }],
 }
 ```
 
@@ -73,23 +73,26 @@ down with `poweroff` or press **Ctrl-A, X** to exit QEMU. The script creates
 `bobr-home.img` in the store on first launch, a persistent 1 GiB ext4 disk
 for `/home`. Changes elsewhere are discarded on reboot.
 
-## Build and boot a GNOME system
+## Build and boot a graphical system
 
 Select the GNOME image for both the build and the runner:
 
 ```nickel
 {
   bobr.build.goals = ["qemu_gnome_image", "initrd", "linux_bzimage"],
-  bobr.qemu.image = 'gnome,
+  bobr.qemu = 'gnome,
 }
 ```
 
-Generate, build, and run `./run-qemu.sh` as before. The desktop opens in
+For a minimal Wayland session with Weston, use `qemu_weston_image` in the goals
+and set `bobr.qemu` to `'weston`.
+
+Generate, build, and run `./run-qemu.sh` as before. The session opens in
 a window. Host QEMU needs SDL/OpenGL and virtio GPU with Venus, and the host
 needs a working Vulkan driver.
 See the [QEMU graphics requirements](https://www.qemu.org/docs/master/system/devices/virtio/virtio-gpu.html).
 
-The plain and GNOME runners share `bobr-home.img`. Shut down one guest before
+All three runners share `bobr-home.img`. Shut down one guest before
 starting the other.
 
 ## Boot QEMU from a host bundle
@@ -153,11 +156,9 @@ values in the new store, substituting the name of the previous directory:
 {
   bobr.build.goals = ["gzip"],
   bobr.repositories = {
-    read = ["previous"],
-    providers.local = [{
+    use = [{ name = "previous" }],
+    local = [{
       name = "previous",
-      mappings = true,
-      content = true,
       store = "../bobr-store",
       transfer = "hardlink",
     }],
@@ -430,7 +431,7 @@ qemu_rootfs = prev.qemu_rootfs & {
 This adds `hello` and its runtime dependencies to the image’s root filesystem.
 
 Set `bobr.build.goals` to `["qemu_image", "initrd", "linux_bzimage"]` and
-`bobr.qemu.image` to `'plain`. Rebuild the image and boot:
+`bobr.qemu` to `'plain`. Rebuild the image and boot:
 
 ```sh
 bobr-config --generate ./bobr.ncl
@@ -457,8 +458,7 @@ Set up a new store with its own `bobr.ncl` and `bobr-recipes`. Choose the
 ```nickel
 {
   bobr.build.goals = ["world"],
-  bobr.repositories.read = ["public"],
-  bobr.repositories.providers.public.mappings = false,
+  bobr.repositories.use = [{ name = "public", mappings = false }],
 }
 ```
 
@@ -480,38 +480,10 @@ builds all shipped images and host bundles.
 ## Build world without secondary stores
 
 For a fresh build using upstream sources and local recipe files, set
-`bobr.build.goals` to `["world"]` and `bobr.repositories.read` to `[]` in a new store.
+`bobr.build.goals` to `["world"]` and `bobr.repositories.use` to `[]`
+in a new store.
 Run the same generate and build commands. Subsequent runs reuse results in
 that store.
-
-## Publish a store
-
-In the build store, set `bobr.publish.repository` to `"public"` or `"potato"`
-and run `bobr-config --generate ./bobr.ncl`. The two publication scripts are
-regenerated even when the name is empty, the default that disables publication.
-The publication destination is independent of `bobr.repositories.read`.
-
-After building, run `./repo_prepare.sh` on the build server. It uploads
-immutable data and, if the repository state changes, writes
-`candidate-master.public.cbor` or `candidate-master.potato.cbor`.
-For a new bucket, `bobr.publish.create_bucket_if_missing = true` allows preparation
-to initialize it.
-
-Copy the candidate to a trusted signing host. Generate the scripts there with
-the same `bobr.publish.repository`, set `bobr.publish.signing_key` to the private key
-path on that host, then run `./repo_publish.sh /path/to/candidate.cbor`.
-Review the proposed update at the confirmation prompt.
-
-The scripts default to the AWS profile `bobr-public` or `bobr-potato`.
-Use separate S3 identities for preparation and publication. Set `AWS_PROFILE`
-to select a profile on either host. `bobr.publish.credentials_file` can set the
-credentials file, and `AWS_SHARED_CREDENTIALS_FILE` takes precedence when
-set. The `potato` preset expects its private CA certificate at
-`.config/bobr/local-repository-ca.cert.pem` inside the store. Override it
-with `bobr.repositories.providers.potato.remote.ca_bundle`.
-
-See the [repository CLI](./REMOTE_REPOSITORY/CLI.md) for role permissions
-and the low-level commands.
 
 ## Next steps
 

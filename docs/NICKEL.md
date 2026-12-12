@@ -94,39 +94,38 @@ list of unique host names and positive limits.
 
 ## Secondary providers
 
-`bobr.repositories.read` selects providers in lookup order. The `public` and
-`potato` presets enable both capabilities and can be edited under
-`bobr.repositories.providers.public` and `bobr.repositories.providers.potato`.
-Add named providers to `bobr.repositories.providers.local` or
-`bobr.repositories.providers.remote`. Names must be unique across both lists
-and the presets.
+`bobr.repositories.use` selects providers and their capabilities
+in lookup order. The list defaults to `[]`. Each entry enables both
+`mappings` and `content` by default. In the editor, **Add** starts with `public`.
+
+Declare named local stores under `bobr.repositories.local`. The
+recipe configuration registers `public` and `potato` through the modules
+in `config/remotes/`. To register another remote, call the function exported
+by `config/remotes/remote.ncl` and include the resulting module. Use distinct
+names for local and remote definitions.
 
 ```nickel
 {
   bobr.repositories = {
-    read = ["previous", "team"],
-    providers.local = [{
+    local = [{
       name = "previous",
-      mappings = true,
-      content = true,
       store = "../bobr-store.previous",
       transfer = "hardlink",
     }],
-    providers.remote = [{
-      name = "team",
-      content = true,
-      master_url = "https://repo.example/bobr/master",
-      trusted_keys = ["keys/team.pem"],
-    }],
+    use = [
+      { name = "previous" },
+      { name = "public", mappings = false },
+    ],
   },
 }
 ```
 
 `mappings` enables authoritative `BuildKey` and `ReuseKey` lookup. `content`
 enables acquisition by an already-known hash. Enable either capability or
-both. Local content providers require `hardlink` on a shared filesystem
-or `copy` for separate inodes. Relative paths start at the store root. Bobr
-uses `repository-cache/` in the store for repository metadata.
+both. Each provider can appear once per capability. Local content providers
+use `hardlink` on a shared filesystem or `copy` for separate inodes.
+Relative paths start at the store root. Bobr uses `repository-cache/` in the
+store for repository metadata.
 See [Request](./REQUEST.md#secondary-providers) for the normalized wire format.
 
 ## Local sources

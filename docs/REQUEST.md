@@ -41,11 +41,18 @@ The request is a single JSON object:
   directory (see [Store](./STORE.md))
 - `quiet` — optional bool; suppress the live progress log
 - `jobs` — optional positive integer; limit on parallel builder execution
-- `progress` — optional terminal presentation policy; defaults to
-  `{ "mode": "auto" }`. The live block always has fetch statistics, build
-  statistics, and a run summary; `summary` hides only its individual activity
-  rows. `fixed` requires `max_lines >= 4` and caps the complete live block.
-  This field never affects build identity and is ignored for non-TTY output
+- `progress` — optional setting for the live progress display. The block starts
+  with three status lines (`run`, `fetch`, `build`), followed by rows for
+  individual activities.
+  - `{ "mode": "auto" }` (default) chooses how many activity rows to show based
+    on terminal height and `jobs`.
+  - `{ "mode": "summary" }` shows only the three status lines.
+  - `{ "mode": "fixed", "max_lines": 8 }` caps the whole block at eight lines,
+    including the three status lines. `max_lines` must be an integer of at
+    least four.
+
+  This setting controls presentation only. Bobr uses plain output when
+  `quiet` is enabled or stderr is non-interactive.
 - `limits` — optional shared Source/repository network and local-I/O limits,
   described below
 - `secondaries` — optional ordered mapping and content providers, described
