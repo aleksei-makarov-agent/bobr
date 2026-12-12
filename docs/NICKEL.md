@@ -45,10 +45,6 @@ fun pkgs =>
   { include [libffi_src, libffi] }
 ```
 
-`request.ncl` takes the store and recipes paths, the final package set, and
-an ordered non-empty array of goal recipe values. It lowers their shared DAG
-to a [request](./REQUEST.md). Bobr allocates a run when it executes the request.
-
 ## Configuration entry
 
 The store's `bobr.ncl` exports `evaluate` for `bobr-config`. Apply
@@ -77,10 +73,11 @@ let Module = import "bobr-recipes/config/lib/module.ncl" in
 
 `evaluate` receives the record from `bobr.values.ncl` and returns the
 configuration and the generated outputs. The `meta` section holds the launch
-paths. Build, repository, publication, and QEMU settings live under `bobr`.
-`request.json` lowers one shared DAG
-from the ordered package-set attributes in `bobr.build.goals`. The output also
-includes the QEMU runner and the two publication scripts.
+paths. Build, repository, and QEMU settings live under `bobr`.
+The configuration generates `request.json` from the ordered package-set
+attributes in `bobr.build.goals` and writes `run-qemu.sh`. The
+`to_request_goals` function in `recipe-lib.ncl` lowers the shared recipe graph
+for the [request](./REQUEST.md). Bobr allocates a run when it executes the request.
 See [Getting Started](./GETTING_STARTED.md#configure-a-request) for the commands.
 
 Set host-specific acquisition limits in `bobr.build.limits.per_host` as a
