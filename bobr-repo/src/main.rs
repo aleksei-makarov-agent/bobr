@@ -20,7 +20,7 @@ use futures_util::{StreamExt, stream};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs;
@@ -41,6 +41,8 @@ const OCTET_STREAM: &str = "application/octet-stream";
 const OBJECT_MEDIA_TYPE: &str = "application/vnd.bobr.repository-object+cbor";
 const FS_FILE_MEDIA_TYPE: &str = "application/vnd.bobr.repository-fs-file+cbor";
 const DEFAULT_RETENTION_SECONDS: u64 = 24 * 60 * 60;
+const DEFAULT_SLOT_SIZE_THRESHOLD: u64 = 200_000_000_000;
+const DEFAULT_MAX_CURRENT_SLOTS: usize = 3;
 const ENCODING_BATCH_SIZE: usize = 64;
 const UPLOAD_CONCURRENCY: usize = 16;
 
@@ -118,7 +120,7 @@ struct PrepareArgs {
     data_base_url: Option<Url>,
     cache: Option<PathBuf>,
     ca_bundle: Option<PathBuf>,
-    action: PrepareAction,
+    selection: PrepareSelection,
     retention: Option<u64>,
     output: PathBuf,
     quiet: bool,
@@ -129,6 +131,15 @@ enum PrepareAction {
     Append,
     AddSlot,
     Rotate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PrepareSelection {
+    Automatic {
+        slot_size_threshold: u64,
+        max_current_slots: usize,
+    },
+    Explicit(PrepareAction),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -148,7 +159,7 @@ enum ExistingPreparePlan {
     Unchanged,
     Candidate {
         metadata: Box<PublicationMetadata>,
-        upload_immutable: bool,
+        stored: Option<Vec<StoredKey>>,
     },
 }
 
@@ -161,8 +172,9 @@ impl PrepareArgs {
         let mut data_base_url = None;
         let mut cache = None;
         let mut ca_bundle = None;
-        let mut action = PrepareAction::Append;
-        let mut action_seen = false;
+        let mut action = None;
+        let mut slot_size_threshold = None;
+        let mut max_current_slots = None;
         let mut retention = None;
         let mut output = None;
         let mut quiet = false;
@@ -179,9 +191,21 @@ impl PrepareArgs {
                 }
                 "--cache" => cache = Some(args.value_path(&flag)?),
                 "--ca-bundle" => ca_bundle = Some(args.value_path(&flag)?),
-                "--append" => set_action(&mut action, &mut action_seen, PrepareAction::Append)?,
-                "--add-slot" => set_action(&mut action, &mut action_seen, PrepareAction::AddSlot)?,
-                "--rotate" => set_action(&mut action, &mut action_seen, PrepareAction::Rotate)?,
+                "--append" => set_action(&mut action, PrepareAction::Append)?,
+                "--add-slot" => set_action(&mut action, PrepareAction::AddSlot)?,
+                "--rotate" => set_action(&mut action, PrepareAction::Rotate)?,
+                "--slot-size-threshold" => {
+                    slot_size_threshold = Some(parse_slot_size(&args.value(&flag)?)?);
+                }
+                "--max-current-slots" => {
+                    let count = args
+                        .value(&flag)?
+                        .parse::<std::num::NonZeroUsize>()
+                        .map_err(|_| {
+                            RepositoryError::new("--max-current-slots must be a positive integer")
+                        })?;
+                    max_current_slots = Some(count.get());
+                }
                 "--retention" => retention = Some(parse_duration(&args.value(&flag)?)?),
                 "--output" => output = Some(args.value_path(&flag)?),
                 "--quiet" => quiet = true,
@@ -192,7 +216,12 @@ impl PrepareArgs {
                 }
             }
         }
-        if action == PrepareAction::AddSlot && retention.is_some() {
+        if action.is_some() && (slot_size_threshold.is_some() || max_current_slots.is_some()) {
+            return Err(RepositoryError::new(
+                "--slot-size-threshold and --max-current-slots require automatic slot selection",
+            ));
+        }
+        if action == Some(PrepareAction::AddSlot) && retention.is_some() {
             return Err(RepositoryError::new(
                 "--add-slot cannot be combined with --retention",
             ));
@@ -205,7 +234,13 @@ impl PrepareArgs {
             data_base_url,
             cache,
             ca_bundle,
-            action,
+            selection: match action {
+                Some(action) => PrepareSelection::Explicit(action),
+                None => PrepareSelection::Automatic {
+                    slot_size_threshold: slot_size_threshold.unwrap_or(DEFAULT_SLOT_SIZE_THRESHOLD),
+                    max_current_slots: max_current_slots.unwrap_or(DEFAULT_MAX_CURRENT_SLOTS),
+                },
+            },
             retention,
             output: required(output, "--output")?,
             quiet,
@@ -413,9 +448,12 @@ async fn prepare(args: PrepareArgs) -> Result<(), RepositoryError> {
         progress.phase("reading current repository metadata");
         reader.publication_metadata().await?.state()?
     } else {
-        if args.action != PrepareAction::Append {
+        if matches!(
+            args.selection,
+            PrepareSelection::Explicit(PrepareAction::AddSlot | PrepareAction::Rotate)
+        ) {
             return Err(RepositoryError::new(
-                "an empty repository can only be prepared with the default append action",
+                "an empty repository requires automatic selection or --append",
             ));
         }
         let data_base_url = args
@@ -425,7 +463,8 @@ async fn prepare(args: PrepareArgs) -> Result<(), RepositoryError> {
         let inventory = scan_inventory(&args.store, runtime.clone()).await?;
         progress.detail(inventory_summary(&inventory));
         let incoming = inventory_contents(&inventory)?;
-        upload_inventory(&repository, &inventory, &runtime, &progress).await?;
+        let stored = list_storage(&repository, &progress).await?;
+        upload_inventory(&repository, &inventory, &runtime, &progress, stored).await?;
         let state = PublicationState::initialize(data_base_url, incoming)?;
         let metadata = state.metadata()?;
         progress.phase("uploading repository metadata");
@@ -446,20 +485,25 @@ async fn prepare(args: PrepareArgs) -> Result<(), RepositoryError> {
     let incoming = inventory_contents(&inventory)?;
     let now = unix_time()?;
     let retention = args.retention.unwrap_or(DEFAULT_RETENTION_SECONDS);
-    let plan = plan_existing_prepare(state, args.action, incoming, now, retention)?;
-    let ExistingPreparePlan::Candidate {
-        metadata,
-        upload_immutable,
-    } = plan
-    else {
+    let plan = plan_existing_prepare(
+        state,
+        args.selection,
+        incoming,
+        now,
+        retention,
+        || list_storage(&repository, &progress),
+        &progress,
+    )
+    .await?;
+    let ExistingPreparePlan::Candidate { metadata, stored } = plan else {
         progress.info("active repository slot is unchanged");
         progress.finish();
         let result = persist_prepare_candidate(&args.output, None)?;
         print_prepare_result(result)?;
         return Ok(());
     };
-    if upload_immutable {
-        upload_inventory(&repository, &inventory, &runtime, &progress).await?;
+    if let Some(stored) = stored {
+        upload_inventory(&repository, &inventory, &runtime, &progress, stored).await?;
         progress.phase("uploading repository metadata");
         upload_metadata(&repository, &metadata).await?;
     }
@@ -473,59 +517,101 @@ async fn prepare(args: PrepareArgs) -> Result<(), RepositoryError> {
     Ok(())
 }
 
-fn plan_existing_prepare(
+async fn plan_existing_prepare(
     mut state: PublicationState,
-    action: PrepareAction,
+    selection: PrepareSelection,
     incoming: SlotContents,
     now: u64,
     retention: u64,
+    list: impl AsyncFnOnce() -> Result<Vec<StoredKey>, RepositoryError>,
+    progress: &RepositoryProgress,
 ) -> Result<ExistingPreparePlan, RepositoryError> {
     let pruned = state.prune_expired(now)? > 0;
-    let retain_until = now
-        .checked_add(retention)
-        .ok_or_else(|| RepositoryError::new("retention deadline overflow"))?;
-
-    if action == PrepareAction::Append {
-        let current_metadata = state.metadata()?;
-        let mut appended = state.clone();
-        appended.publish(PublicationMode::AppendToActive { retain_until }, incoming)?;
-        let appended_metadata = appended.metadata()?;
-        if slot_metadata_equal(
-            current_metadata.master.active_slot(),
-            appended_metadata.master.active_slot(),
-        ) {
+    let active = state
+        .slots()
+        .iter()
+        .rfind(|slot| slot.retain_until.is_none())
+        .expect("publication state has a current slot");
+    if matches!(
+        selection,
+        PrepareSelection::Automatic { .. } | PrepareSelection::Explicit(PrepareAction::Append)
+    ) {
+        let mut appended = active.contents.clone();
+        appended.merge_newer(&incoming)?;
+        if appended == active.contents {
             return if pruned {
                 Ok(ExistingPreparePlan::Candidate {
-                    metadata: Box::new(current_metadata),
-                    upload_immutable: false,
+                    metadata: Box::new(state.metadata()?),
+                    stored: None,
                 })
             } else {
                 Ok(ExistingPreparePlan::Unchanged)
             };
         }
-        return Ok(ExistingPreparePlan::Candidate {
-            metadata: Box::new(appended_metadata),
-            upload_immutable: true,
-        });
     }
 
+    let stored = list().await?;
+    let action = match selection {
+        PrepareSelection::Explicit(action) => action,
+        PrepareSelection::Automatic {
+            slot_size_threshold,
+            max_current_slots,
+        } => {
+            let size = active_slot_size(&active.contents, &stored)?;
+            let current_slots = state
+                .slots()
+                .iter()
+                .filter(|slot| slot.retain_until.is_none())
+                .count();
+            let (action, name) = if size < slot_size_threshold {
+                (PrepareAction::Append, "append")
+            } else if current_slots < max_current_slots {
+                (PrepareAction::AddSlot, "add-slot")
+            } else {
+                (PrepareAction::Rotate, "rotate")
+            };
+            progress.info(format!(
+                "selected {name} automatically (active slot: {size}/{slot_size_threshold} bytes, \
+                 current slots: {current_slots}/{max_current_slots})"
+            ));
+            action
+        }
+    };
+    let retain_until = || {
+        now.checked_add(retention)
+            .ok_or_else(|| RepositoryError::new("retention deadline overflow"))
+    };
     let mode = match action {
-        PrepareAction::Append => unreachable!("append handled above"),
+        PrepareAction::Append => PublicationMode::AppendToActive {
+            retain_until: retain_until()?,
+        },
         PrepareAction::AddSlot => PublicationMode::AddSlot,
-        PrepareAction::Rotate => PublicationMode::Rotate { retain_until },
+        PrepareAction::Rotate => PublicationMode::Rotate {
+            retain_until: retain_until()?,
+        },
     };
     state.publish(mode, incoming)?;
     Ok(ExistingPreparePlan::Candidate {
         metadata: Box::new(state.metadata()?),
-        upload_immutable: true,
+        stored: Some(stored),
     })
 }
 
-fn slot_metadata_equal(left: &Slot, right: &Slot) -> bool {
-    left.build == right.build
-        && left.reuse == right.reuse
-        && left.object_list == right.object_list
-        && left.file_list == right.file_list
+fn active_slot_size(contents: &SlotContents, stored: &[StoredKey]) -> Result<u64, RepositoryError> {
+    let sizes = stored
+        .iter()
+        .map(|entry| (entry.key.as_str(), entry.size))
+        .collect::<HashMap<_, _>>();
+    contents
+        .objects()
+        .map(|hash| format!("o/{hash}"))
+        .chain(contents.files().map(|hash| format!("f/{hash}")))
+        .try_fold(0u64, |total, key| {
+            let size = sizes.get(key.as_str()).ok_or_else(|| {
+                RepositoryError::new(format!("active slot references missing key '{key}'"))
+            })?;
+            Ok(total.saturating_add(*size))
+        })
 }
 
 fn print_prepare_result(result: PrepareResultKind) -> Result<(), RepositoryError> {
@@ -929,12 +1015,10 @@ fn inventory_contents(inventory: &StoreInventory) -> Result<SlotContents, Reposi
     )
 }
 
-async fn upload_inventory(
+async fn list_storage(
     repository: &S3Repository,
-    inventory: &StoreInventory,
-    runtime: &RuntimeProvider,
     progress: &RepositoryProgress,
-) -> Result<(), RepositoryError> {
+) -> Result<Vec<StoredKey>, RepositoryError> {
     progress.phase("listing remote storage");
     let stored = repository.list().await?;
     progress.detail(format!(
@@ -942,6 +1026,16 @@ async fn upload_inventory(
         stored.len(),
         human_bytes(stored.iter().map(|entry| entry.size).sum())
     ));
+    Ok(stored)
+}
+
+async fn upload_inventory(
+    repository: &S3Repository,
+    inventory: &StoreInventory,
+    runtime: &RuntimeProvider,
+    progress: &RepositoryProgress,
+    stored: Vec<StoredKey>,
+) -> Result<(), RepositoryError> {
     let existing = stored
         .into_iter()
         .map(|entry| entry.key)
@@ -1358,18 +1452,41 @@ fn parse_duration(value: &str) -> Result<u64, RepositoryError> {
         .ok_or_else(|| RepositoryError::new("retention duration overflow"))
 }
 
+fn parse_slot_size(value: &str) -> Result<u64, RepositoryError> {
+    let split = value
+        .find(|character: char| !character.is_ascii_digit())
+        .unwrap_or(value.len());
+    let amount = value[..split]
+        .parse::<std::num::NonZeroU64>()
+        .map_err(|_| RepositoryError::new("--slot-size-threshold requires a positive size"))?
+        .get();
+    let multiplier = match &value[split..] {
+        "" | "B" => 1,
+        "KB" => 1_000,
+        "MB" => 1_000_000,
+        "GB" => 1_000_000_000,
+        "TB" => 1_000_000_000_000,
+        "KiB" => 1 << 10,
+        "MiB" => 1 << 20,
+        "GiB" => 1 << 30,
+        "TiB" => 1 << 40,
+        _ => return Err(RepositoryError::new("invalid --slot-size-threshold unit")),
+    };
+    amount
+        .checked_mul(multiplier)
+        .ok_or_else(|| RepositoryError::new("--slot-size-threshold overflow"))
+}
+
 fn set_action(
-    action: &mut PrepareAction,
-    seen: &mut bool,
+    action: &mut Option<PrepareAction>,
     value: PrepareAction,
 ) -> Result<(), RepositoryError> {
-    if *seen {
+    if action.is_some() {
         return Err(RepositoryError::new(
             "prepare slot actions are mutually exclusive",
         ));
     }
-    *seen = true;
-    *action = value;
+    *action = Some(value);
     Ok(())
 }
 
@@ -1515,12 +1632,29 @@ mod tests {
         );
     }
 
-    #[test]
-    fn unchanged_append_preserves_the_existing_candidate() {
+    #[tokio::test]
+    async fn unchanged_prepare_preserves_the_existing_candidate() {
         let state = PublicationState::initialize(data_base_url(), contents(1, 1)).unwrap();
-        let plan =
-            plan_existing_prepare(state, PrepareAction::Append, contents(1, 1), 100, 50).unwrap();
-        assert!(matches!(plan, ExistingPreparePlan::Unchanged));
+        for selection in [
+            PrepareSelection::Explicit(PrepareAction::Append),
+            PrepareSelection::Automatic {
+                slot_size_threshold: 1,
+                max_current_slots: 1,
+            },
+        ] {
+            let plan = plan_existing_prepare(
+                state.clone(),
+                selection,
+                contents(1, 1),
+                100,
+                50,
+                async || panic!("unchanged preparation must not list S3"),
+                &RepositoryProgress::new(true),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(plan, ExistingPreparePlan::Unchanged));
+        }
 
         let temporary = tempfile::tempdir().unwrap();
         let candidate = temporary.path().join("candidate.cbor");
@@ -1530,24 +1664,30 @@ mod tests {
         assert_eq!(fs::read(candidate).unwrap(), b"previous candidate");
     }
 
-    #[test]
-    fn changed_append_replaces_the_active_slot() {
+    #[tokio::test]
+    async fn changed_append_replaces_the_active_slot() {
         let state = PublicationState::initialize(data_base_url(), contents(1, 1)).unwrap();
-        let ExistingPreparePlan::Candidate {
-            metadata,
-            upload_immutable,
-        } = plan_existing_prepare(state, PrepareAction::Append, contents(2, 2), 100, 50).unwrap()
-        else {
+        let ExistingPreparePlan::Candidate { metadata, stored } = plan_existing_prepare(
+            state,
+            PrepareSelection::Explicit(PrepareAction::Append),
+            contents(2, 2),
+            100,
+            50,
+            async || Ok(Vec::new()),
+            &RepositoryProgress::new(true),
+        )
+        .await
+        .unwrap() else {
             panic!("changed append must produce a candidate");
         };
-        assert!(upload_immutable);
+        assert!(stored.is_some());
         assert_eq!(metadata.master.slots().len(), 2);
         assert_eq!(metadata.master.slots()[0].retain_until, Some(150));
         assert_eq!(metadata.master.active_slot().serial, 2);
     }
 
-    #[test]
-    fn expired_retention_produces_a_prune_only_candidate() {
+    #[tokio::test]
+    async fn expired_retention_produces_a_prune_only_candidate() {
         let mut state = PublicationState::initialize(data_base_url(), contents(1, 1)).unwrap();
         state
             .publish(
@@ -1556,31 +1696,129 @@ mod tests {
             )
             .unwrap();
         let active = state.slots().last().unwrap().contents.clone();
-        let ExistingPreparePlan::Candidate {
-            metadata,
-            upload_immutable,
-        } = plan_existing_prepare(state, PrepareAction::Append, active, 50, 25).unwrap()
-        else {
-            panic!("expired retention must produce a candidate");
-        };
-        assert!(!upload_immutable);
-        assert_eq!(metadata.master.slots().len(), 1);
-        assert_eq!(metadata.master.active_slot().serial, 2);
-        assert_eq!(metadata.master.active_slot().retain_until, None);
+        for selection in [
+            PrepareSelection::Explicit(PrepareAction::Append),
+            PrepareSelection::Automatic {
+                slot_size_threshold: 1,
+                max_current_slots: 1,
+            },
+        ] {
+            let ExistingPreparePlan::Candidate { metadata, stored } = plan_existing_prepare(
+                state.clone(),
+                selection,
+                active.clone(),
+                50,
+                25,
+                async || panic!("pruning expired states must not list S3"),
+                &RepositoryProgress::new(true),
+            )
+            .await
+            .unwrap() else {
+                panic!("expired retention must produce a candidate");
+            };
+            assert!(stored.is_none());
+            assert_eq!(metadata.master.slots().len(), 1);
+            assert_eq!(metadata.master.active_slot().serial, 2);
+            assert_eq!(metadata.master.active_slot().retain_until, None);
+        }
     }
 
-    #[test]
-    fn explicit_slot_actions_never_become_noops() {
+    #[tokio::test]
+    async fn explicit_slot_actions_never_become_noops() {
         for action in [PrepareAction::AddSlot, PrepareAction::Rotate] {
             let state = PublicationState::initialize(data_base_url(), contents(1, 1)).unwrap();
-            let ExistingPreparePlan::Candidate {
-                upload_immutable, ..
-            } = plan_existing_prepare(state, action, contents(1, 1), 100, 50).unwrap()
-            else {
+            let ExistingPreparePlan::Candidate { stored, .. } = plan_existing_prepare(
+                state,
+                PrepareSelection::Explicit(action),
+                contents(1, 1),
+                100,
+                50,
+                async || Ok(Vec::new()),
+                &RepositoryProgress::new(true),
+            )
+            .await
+            .unwrap() else {
                 panic!("explicit slot action must produce a candidate");
             };
-            assert!(upload_immutable);
+            assert!(stored.is_some());
         }
+    }
+
+    #[tokio::test]
+    async fn automatic_selection_uses_active_encoded_size_and_current_slot_count() {
+        let file = bobr_store::fs_tree::FsFileHash::from_bytes([7; 32]);
+        let active = SlotContents::new([], [], [object(3)], [file]).unwrap();
+        let mut state = PublicationState::initialize(data_base_url(), contents(1, 1)).unwrap();
+        state
+            .publish(
+                PublicationMode::AppendToActive { retain_until: 150 },
+                contents(2, 2),
+            )
+            .unwrap();
+        state.publish(PublicationMode::AddSlot, active).unwrap();
+        let stored = [
+            (format!("o/{}", object(3)), 40),
+            (format!("f/{file}"), 60),
+            (format!("o/{}", object(2)), 1000),
+            ("master".into(), 500),
+        ]
+        .map(|(key, size)| StoredKey { key, size })
+        .to_vec();
+        for (threshold, max_slots, expected_current) in [
+            (101, 2, &[2, 4][..]),
+            (100, 3, &[2, 3, 4][..]),
+            (100, 2, &[3, 4][..]),
+        ] {
+            let ExistingPreparePlan::Candidate {
+                metadata,
+                stored: upload_keys,
+            } = plan_existing_prepare(
+                state.clone(),
+                PrepareSelection::Automatic {
+                    slot_size_threshold: threshold,
+                    max_current_slots: max_slots,
+                },
+                contents(4, 4),
+                100,
+                50,
+                async || Ok(stored.clone()),
+                &RepositoryProgress::new(true),
+            )
+            .await
+            .unwrap()
+            else {
+                panic!("changed store must produce a candidate");
+            };
+            let current = metadata
+                .master
+                .slots()
+                .iter()
+                .filter(|slot| slot.retain_until.is_none())
+                .map(|slot| slot.serial)
+                .collect::<Vec<_>>();
+            assert_eq!(current, expected_current);
+            assert_eq!(upload_keys.as_deref(), Some(stored.as_slice()));
+        }
+
+        let error = plan_existing_prepare(
+            state,
+            PrepareSelection::Automatic {
+                slot_size_threshold: 100,
+                max_current_slots: 2,
+            },
+            contents(4, 4),
+            100,
+            50,
+            async || Ok(stored[..1].to_vec()),
+            &RepositoryProgress::new(true),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("missing key 'f/{file}'"))
+        );
     }
 
     #[test]
@@ -1725,6 +1963,62 @@ mod tests {
         ];
         let mut args = Arguments::new(values.into_iter().map(OsString::from));
         assert!(PrepareArgs::parse(&mut args).is_err());
+    }
+
+    #[test]
+    fn prepare_parses_automatic_slot_thresholds() {
+        let required = [
+            "--store",
+            "/tmp/store",
+            "--repository",
+            "s3://bucket",
+            "--master-url",
+            "https://example/master",
+            "--output",
+            "/tmp/candidate",
+        ];
+        let parse = |extra: &[&str]| {
+            PrepareArgs::parse(&mut Arguments::new(
+                required
+                    .into_iter()
+                    .chain(extra.iter().copied())
+                    .map(OsString::from),
+            ))
+        };
+        assert_eq!(
+            parse(&[]).unwrap().selection,
+            PrepareSelection::Automatic {
+                slot_size_threshold: 200_000_000_000,
+                max_current_slots: 3,
+            }
+        );
+        assert_eq!(
+            parse(&[
+                "--slot-size-threshold",
+                "2GiB",
+                "--max-current-slots",
+                "1",
+                "--retention",
+                "2d"
+            ])
+            .unwrap()
+            .selection,
+            PrepareSelection::Automatic {
+                slot_size_threshold: 2 << 30,
+                max_current_slots: 1,
+            }
+        );
+        for invalid in [
+            &["--append", "--slot-size-threshold", "100GB"][..],
+            &["--rotate", "--max-current-slots", "2"][..],
+            &["--max-current-slots", "0"][..],
+            &["--slot-size-threshold", "0"][..],
+            &["--slot-size-threshold", "1.5GB"][..],
+            &["--slot-size-threshold", "18446744073709551615GB"][..],
+        ] {
+            assert!(parse(invalid).is_err(), "{invalid:?}");
+        }
+        assert_eq!(parse_slot_size("100GB").unwrap(), 100_000_000_000);
     }
 
     #[test]
