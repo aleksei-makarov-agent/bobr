@@ -514,15 +514,15 @@ fn open_providers(
             }
             ProviderBackend::Remote {
                 master_url,
-                trusted_keys,
-                ca_bundle,
+                trusted_keys_pem,
+                ca_bundle_pem,
             } => {
                 let identity = master_url.to_string();
                 let repository = remote_registry
                     .open_with(identity.clone(), || {
-                        let trusted = TrustedKeys::from_files(&trusted_keys)?;
-                        let tls = match &ca_bundle {
-                            Some(path) => RepositoryTlsConfig::from_ca_bundle(path)?,
+                        let trusted = TrustedKeys::from_pem(&trusted_keys_pem)?;
+                        let tls = match ca_bundle_pem.as_deref() {
+                            Some(pem) => RepositoryTlsConfig::from_ca_bundle_pem(pem.as_bytes())?,
                             None => RepositoryTlsConfig::default_roots(),
                         };
                         let transport = Arc::new(ScheduledRepositoryTransport::new(

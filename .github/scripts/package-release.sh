@@ -25,7 +25,7 @@ output_dir="$4"
 [ "${target}" = "x86_64-unknown-linux-musl" ] \
   || die "unsupported release target '${target}'"
 machine_pattern="Advanced Micro Devices X86-64"
-request_schema="bobr-request-v7"
+request_schema="bobr-request-v8"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 target_dir="${repo_root}/target/${target}"

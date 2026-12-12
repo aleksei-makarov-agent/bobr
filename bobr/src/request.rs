@@ -4,7 +4,6 @@ use bobr_repo::{RepositoryTlsConfig, TrustedKeys};
 use serde::{Deserialize, Deserializer, de::Error as _};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 use url::Url;
 
@@ -14,18 +13,18 @@ use url::Url;
 /// a recipe layer emitting a different schema is talking to the wrong version.
 /// `bobr --version` reports it, so a caller can compare before building rather
 /// than discovering the mismatch in the parse error.
-pub const REQUEST_SCHEMA: &str = "bobr-request-v7";
+pub const REQUEST_SCHEMA: &str = "bobr-request-v8";
 
 /// Schema marker for the request format. It deserializes only from the exact
 /// schema string, so the format version is enforced declaratively at parse
 /// time and never needs to live as data on `Request`.
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct RequestSchemaV7;
+pub(crate) struct RequestSchemaV8;
 
-impl<'de> Deserialize<'de> for RequestSchemaV7 {
+impl<'de> Deserialize<'de> for RequestSchemaV8 {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         match String::deserialize(deserializer)?.as_str() {
-            REQUEST_SCHEMA => Ok(RequestSchemaV7),
+            REQUEST_SCHEMA => Ok(RequestSchemaV8),
             other => Err(D::Error::custom(format!(
                 "unsupported request schema '{other}'"
             ))),
@@ -67,9 +66,9 @@ pub(crate) enum ProviderBackend {
     },
     Remote {
         master_url: Url,
-        trusted_keys: Vec<PathBuf>,
+        trusted_keys_pem: Vec<String>,
         #[serde(default)]
-        ca_bundle: Option<PathBuf>,
+        ca_bundle_pem: Option<String>,
     },
 }
 
@@ -106,9 +105,9 @@ pub(crate) struct Secondaries {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
-    // Validated at deserialization via RequestSchemaV7; never read afterwards.
+    // Validated at deserialization via RequestSchemaV8; never read afterwards.
     #[allow(dead_code)]
-    pub(crate) schema: RequestSchemaV7,
+    pub(crate) schema: RequestSchemaV8,
     pub(crate) store: PathBuf,
     pub(crate) quiet: Option<bool>,
     pub(crate) jobs: Option<usize>,
@@ -223,8 +222,8 @@ enum BackendIdentity {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct RemoteSettings {
-    trusted_keys: Vec<PathBuf>,
-    ca_bundle: Option<PathBuf>,
+    trusted_keys_pem: Vec<String>,
+    ca_bundle_pem: Option<String>,
 }
 
 fn validate_secondaries(store: &Path, secondaries: &mut Secondaries) -> Result<(), ExecutionError> {
@@ -282,29 +281,25 @@ fn validate_secondaries(store: &Path, secondaries: &mut Secondaries) -> Result<(
             }
             ProviderBackend::Remote {
                 master_url,
-                trusted_keys,
-                ca_bundle,
+                trusted_keys_pem,
+                ca_bundle_pem,
             } => {
                 validate_master_url(&entry.name, master_url)?;
-                if trusted_keys.is_empty() {
+                if trusted_keys_pem.is_empty() {
                     return Err(ExecutionError::InvalidRequest(format!(
                         "remote provider '{}' requires at least one trusted key",
                         entry.name
                     )));
                 }
-                for key in trusted_keys.iter_mut() {
-                    *key = canonical_regular_file(&entry.name, "trusted key", key)?;
-                }
-                trusted_keys.sort();
-                TrustedKeys::from_files(trusted_keys).map_err(|error| {
+                TrustedKeys::from_pem(trusted_keys_pem).map_err(|error| {
                     ExecutionError::InvalidRequest(format!(
                         "remote provider '{}' has invalid trusted keys: {error}",
                         entry.name
                     ))
                 })?;
-                if let Some(path) = ca_bundle {
-                    *path = canonical_regular_file(&entry.name, "CA bundle", path)?;
-                    RepositoryTlsConfig::from_ca_bundle(path).map_err(|error| {
+                trusted_keys_pem.sort_unstable();
+                if let Some(pem) = ca_bundle_pem {
+                    RepositoryTlsConfig::from_ca_bundle_pem(pem.as_bytes()).map_err(|error| {
                         ExecutionError::InvalidRequest(format!(
                             "remote provider '{}' has an invalid CA bundle: {error}",
                             entry.name
@@ -312,8 +307,8 @@ fn validate_secondaries(store: &Path, secondaries: &mut Secondaries) -> Result<(
                     })?;
                 }
                 let settings = RemoteSettings {
-                    trusted_keys: trusted_keys.clone(),
-                    ca_bundle: ca_bundle.clone(),
+                    trusted_keys_pem: trusted_keys_pem.clone(),
+                    ca_bundle_pem: ca_bundle_pem.clone(),
                 };
                 if let Some(previous) = remote_settings.insert(master_url.clone(), settings.clone())
                     && previous != settings
@@ -374,32 +369,6 @@ fn validate_master_url(name: &str, url: &Url) -> Result<(), ExecutionError> {
     Ok(())
 }
 
-fn canonical_regular_file(
-    provider: &str,
-    description: &str,
-    path: &Path,
-) -> Result<PathBuf, ExecutionError> {
-    if !path.is_absolute() {
-        return Err(ExecutionError::InvalidRequest(format!(
-            "remote provider '{provider}' {description} path must be absolute: '{}'",
-            path.display()
-        )));
-    }
-    let canonical = fs::canonicalize(path).map_err(|error| {
-        ExecutionError::InvalidRequest(format!(
-            "remote provider '{provider}' cannot resolve {description} '{}': {error}",
-            path.display()
-        ))
-    })?;
-    if !canonical.is_file() {
-        return Err(ExecutionError::InvalidRequest(format!(
-            "remote provider '{provider}' {description} is not a regular file: '{}'",
-            canonical.display()
-        )));
-    }
-    Ok(canonical)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -433,7 +402,7 @@ mod tests {
     fn the_previous_request_schema_is_rejected() {
         let error = Request::parse_json(
             json!({
-                "schema": "bobr-request-v6",
+                "schema": "bobr-request-v7",
                 "store": "/store",
                 "nodes": { "root": { "name": "hello", "tag": "Group", "config": {}, "inputs": {} } }
             })
@@ -445,7 +414,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("unsupported request schema 'bobr-request-v6'"),
+                .contains("unsupported request schema 'bobr-request-v7'"),
             "{error}"
         );
     }
@@ -663,19 +632,12 @@ mod tests {
         );
     }
 
-    fn write_test_public_key(path: &Path) {
-        let mut der = vec![
-            0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-        ];
-        der.extend_from_slice(&[
-            0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64,
-            0x07, 0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68,
-            0xf7, 0x07, 0x51, 0x1a,
-        ]);
-        fs::write(path, der).unwrap();
-    }
+    const TEST_KEY_PEM: &str = include_str!("../tests/data/repository-key.pem");
+    const OTHER_KEY_PEM: &str = "-----BEGIN PUBLIC KEY-----\n\
+        MCowBQYDK2VwAyEAPUAXw+hDiVqStwqnTRt+vJyYLM8uxJaMwM1V8Sr0Zgw=\n\
+        -----END PUBLIC KEY-----\n";
 
-    fn remote_request(key: &Path) -> Value {
+    fn remote_request() -> Value {
         json!({
             "schema": REQUEST_SCHEMA,
             "store": "/store",
@@ -688,7 +650,7 @@ mod tests {
                     "backend": {
                         "kind": "remote",
                         "master_url": "https://EXAMPLE.test:443/repository/master",
-                        "trusted_keys": [key]
+                        "trusted_keys_pem": [TEST_KEY_PEM]
                     }
                 }]
             },
@@ -697,15 +659,11 @@ mod tests {
     }
 
     #[test]
-    fn remote_provider_paths_keys_and_urls_are_validated_and_normalized() {
-        let temp = tempfile::tempdir().unwrap();
-        let key = temp.path().join("key.pem");
-        write_test_public_key(&key);
-        let request =
-            Request::parse_json(&serde_json::to_vec(&remote_request(&key)).unwrap()).unwrap();
+    fn remote_provider_pem_and_urls_are_validated_and_normalized() {
+        let request = Request::parse_json(&serde_json::to_vec(&remote_request()).unwrap()).unwrap();
         let ProviderBackend::Remote {
             master_url,
-            trusted_keys,
+            trusted_keys_pem,
             ..
         } = &request.secondaries.providers[0].backend
         else {
@@ -715,7 +673,7 @@ mod tests {
             master_url.as_str(),
             "https://example.test/repository/master"
         );
-        assert_eq!(trusted_keys, &[key.canonicalize().unwrap()]);
+        assert_eq!(trusted_keys_pem, &[TEST_KEY_PEM]);
 
         for invalid in [
             "http://example.test/master",
@@ -723,7 +681,7 @@ mod tests {
             "https://example.test/master?version=1",
             "https://example.test/master#current",
         ] {
-            let mut value = remote_request(&key);
+            let mut value = remote_request();
             value["secondaries"]["providers"][0]["backend"]["master_url"] = json!(invalid);
             assert!(
                 Request::parse_json(&serde_json::to_vec(&value).unwrap())
@@ -733,8 +691,8 @@ mod tests {
             );
         }
 
-        let mut no_keys = remote_request(&key);
-        no_keys["secondaries"]["providers"][0]["backend"]["trusted_keys"] = json!([]);
+        let mut no_keys = remote_request();
+        no_keys["secondaries"]["providers"][0]["backend"]["trusted_keys_pem"] = json!([]);
         assert!(
             Request::parse_json(&serde_json::to_vec(&no_keys).unwrap())
                 .unwrap_err()
@@ -742,19 +700,19 @@ mod tests {
                 .contains("at least one trusted key")
         );
 
-        let mut relative_key = remote_request(&key);
-        relative_key["secondaries"]["providers"][0]["backend"]["trusted_keys"] = json!(["key.der"]);
+        let mut invalid_key = remote_request();
+        invalid_key["secondaries"]["providers"][0]["backend"]["trusted_keys_pem"] =
+            json!(["not a public key"]);
         assert!(
-            Request::parse_json(&serde_json::to_vec(&relative_key).unwrap())
+            Request::parse_json(&serde_json::to_vec(&invalid_key).unwrap())
                 .unwrap_err()
                 .to_string()
-                .contains("trusted key path must be absolute")
+                .contains("invalid trusted keys")
         );
 
-        let ca = temp.path().join("invalid-ca.pem");
-        fs::write(&ca, b"not a certificate\n").unwrap();
-        let mut invalid_ca = remote_request(&key);
-        invalid_ca["secondaries"]["providers"][0]["backend"]["ca_bundle"] = json!(ca);
+        let mut invalid_ca = remote_request();
+        invalid_ca["secondaries"]["providers"][0]["backend"]["ca_bundle_pem"] =
+            json!("not a certificate");
         assert!(
             Request::parse_json(&serde_json::to_vec(&invalid_ca).unwrap())
                 .unwrap_err()
@@ -765,16 +723,16 @@ mod tests {
 
     #[test]
     fn remote_provider_order_and_default_cache_are_preserved() {
-        let temp = tempfile::tempdir().unwrap();
-        let key = temp.path().join("key.der");
-        write_test_public_key(&key);
-        let mut value = remote_request(&key);
+        let mut value = remote_request();
         value["secondaries"]
             .as_object_mut()
             .unwrap()
             .remove("repository_cache");
-        let mut content = value["secondaries"]["providers"][0].clone();
+        let mapping = &mut value["secondaries"]["providers"][0];
+        mapping["backend"]["trusted_keys_pem"] = json!([TEST_KEY_PEM, OTHER_KEY_PEM]);
+        let mut content = mapping.clone();
         content["capability"] = json!("content");
+        content["backend"]["trusted_keys_pem"] = json!([OTHER_KEY_PEM, TEST_KEY_PEM]);
         value["secondaries"]["providers"]
             .as_array_mut()
             .unwrap()
@@ -798,10 +756,7 @@ mod tests {
 
     #[test]
     fn provider_uniqueness_is_per_capability_and_physical_backend() {
-        let temp = tempfile::tempdir().unwrap();
-        let key = temp.path().join("key.der");
-        write_test_public_key(&key);
-        let mut complementary = remote_request(&key);
+        let mut complementary = remote_request();
         let mut content = complementary["secondaries"]["providers"][0].clone();
         content["capability"] = json!("content");
         complementary["secondaries"]["providers"]
@@ -830,14 +785,10 @@ mod tests {
                 .contains("use different physical backends")
         );
 
-        let other_key = temp.path().join("other-key.der");
-        let mut other_der = fs::read(&key).unwrap();
-        *other_der.last_mut().unwrap() ^= 1;
-        fs::write(&other_key, other_der).unwrap();
-        let mut mismatched_trust = remote_request(&key);
+        let mut mismatched_trust = remote_request();
         let mut content = mismatched_trust["secondaries"]["providers"][0].clone();
         content["capability"] = json!("content");
-        content["backend"]["trusted_keys"] = json!([other_key]);
+        content["backend"]["trusted_keys_pem"] = json!([OTHER_KEY_PEM]);
         mismatched_trust["secondaries"]["providers"]
             .as_array_mut()
             .unwrap()

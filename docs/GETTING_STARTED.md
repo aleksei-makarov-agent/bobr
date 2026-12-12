@@ -28,9 +28,11 @@ Create `bobr.ncl` next to it:
 }
 ```
 
-Open the editor with `bobr-config ./bobr.ncl`. Press **F2** to save and generate
-and **F10** to exit. You can also generate directly from the saved values or
-defaults:
+The default goal is `world`, which builds all shipped images and host bundles.
+For a quick first run, open `bobr-config ./bobr.ncl` and set `bobr.build.goals`
+to `["gzip_src"]` to fetch one source archive. Press **F2** to save and generate
+and **F10** to exit. You can also generate from the saved profile on the
+command line.
 
 ```sh
 bobr-config --generate ./bobr.ncl
@@ -39,9 +41,9 @@ bobr ./request.json
 
 `bobr-config` saves values in `bobr.values.ncl`, alongside `bobr.ncl`. Its working
 directory defaults to the current directory and identifies the store. Set
-`bobr.build.goals` to an ordered array of package-set attributes. It defaults to
-`["gzip_src"]` to fetch one source archive. Bobr puts the latest run's logs
-under `logs/latest`. You can reuse the same request for subsequent runs.
+`bobr.build.goals` to an ordered array of package-set attributes. Bobr puts
+the latest run's logs under `logs/latest`. You can reuse the same request for
+subsequent runs.
 
 Enter the values below in the editor or add the fields to the record in
 `bobr.values.ncl`. Keep the `meta` fields initialized by `bobr-config`.
@@ -160,7 +162,6 @@ values in the new store, substituting the name of the previous directory:
     local = [{
       name = "previous",
       store = "../bobr-store",
-      transfer = "hardlink",
     }],
   },
 }
@@ -171,9 +172,10 @@ bobr-config --generate ./bobr.ncl
 bobr ./request.json
 ```
 
-Bobr finds the build mapping in the previous store and imports the result
-using hardlinks. Both stores must be on the same filesystem for `hardlink`.
-Use `copy` to transfer content across filesystems.
+Bobr finds the build mapping in the previous store and imports the result.
+The default transfer mode is `hardlink`, which requires both stores to be on
+the same filesystem. Set `transfer = "copy"` to transfer content across
+filesystems.
 
 ## Add a recipe with an overlay
 

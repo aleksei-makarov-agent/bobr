@@ -11,7 +11,7 @@ The request is a single JSON object:
 
 ```json
 {
-  "schema": "bobr-request-v7",
+  "schema": "bobr-request-v8",
   "store": "/abs/path/to/store",
   "quiet": false,
   "jobs": 8,
@@ -32,7 +32,7 @@ The request is a single JSON object:
 }
 ```
 
-- `schema` — format version; must be `"bobr-request-v7"`. `bobr --build-info`
+- `schema` — format version; must be `"bobr-request-v8"`. `bobr --build-info`
   reports the schema this build accepts in machine-readable form, so a recipe
   layer can check compatibility before building rather than finding out from
   the parse error; `bobr --version` shows the same schema together with
@@ -168,7 +168,8 @@ it never silently optimizes the transfer into hardlinks. Both modes verify
 content identity and publish only a complete ordinary object or fs-tree
 closure.
 
-A remote backend has this normalized shape:
+A remote backend embeds its trust material as PEM text. The example uses
+abbreviated PEM blocks.
 
 ```json
 {
@@ -177,18 +178,19 @@ A remote backend has this normalized shape:
   "backend": {
     "kind": "remote",
     "master_url": "https://repo.example/bobr/master",
-    "trusted_keys": ["/etc/bobr/repository-key.pem"],
-    "ca_bundle": "/etc/bobr/repository-ca.pem"
+    "trusted_keys_pem": ["-----BEGIN PUBLIC KEY-----\n…\n-----END PUBLIC KEY-----\n"],
+    "ca_bundle_pem": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n"
   }
 }
 ```
 
 `master_url` must be an absolute HTTPS URL without credentials, query, or
-fragment. `trusted_keys` is a non-empty array of absolute paths to pinned
-Ed25519 public keys. `ca_bundle` is optional and adds private roots to the
-normal HTTPS roots. Entries that repeat one URL must use identical trust and
-TLS settings. Remote providers support both mapping lookup and verified content
-downloads. They authenticate the signed repository master with the pinned keys
+fragment. `trusted_keys_pem` is a non-empty array of pinned Ed25519 public
+keys, one PEM block per string. The optional `ca_bundle_pem` contains one or
+more PEM certificates to add to the normal HTTPS roots. Entries that repeat
+one URL must use the same key set and CA bundle. Remote providers support both
+mapping lookup and verified content downloads. They authenticate the signed
+repository master with the pinned keys
 and fetch metadata lazily, caching it under `repository_cache`. Authenticating
 the master does not enable either capability implicitly: each must be requested
 explicitly.

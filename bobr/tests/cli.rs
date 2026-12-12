@@ -75,18 +75,6 @@ fn local_content_provider(name: &str, store: &Path, transfer: &str) -> serde_jso
     })
 }
 
-fn write_test_public_key(path: &Path) {
-    let mut der = vec![
-        0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
-    ];
-    der.extend_from_slice(&[
-        0xd7, 0x5a, 0x98, 0x01, 0x82, 0xb1, 0x0a, 0xb7, 0xd5, 0x4b, 0xfe, 0xd3, 0xc9, 0x64, 0x07,
-        0x3a, 0x0e, 0xe1, 0x72, 0xf3, 0xda, 0xa6, 0x23, 0x25, 0xaf, 0x02, 0x1a, 0x68, 0xf7, 0x07,
-        0x51, 0x1a,
-    ]);
-    fs::write(path, der).unwrap();
-}
-
 fn cross_filesystem_tempdir(reference: &Path) -> Option<TempDir> {
     let reference_device = fs::metadata(reference).ok()?.dev();
     for parent in [Path::new("/dev/shm"), Path::new("/run/shm")] {
@@ -1011,8 +999,6 @@ fn cli_does_not_fetch_remote_provider_for_complete_working_object() {
         "already-local",
     )
     .unwrap();
-    let key = workspace.path().join("repository-key.der");
-    write_test_public_key(&key);
     let request_path = workspace.path().join("remote-provider.json");
     fs::write(
         &request_path,
@@ -1028,7 +1014,7 @@ fn cli_does_not_fetch_remote_provider_for_complete_working_object() {
                     "backend": {
                         "kind": "remote",
                         "master_url": "https://repo.example.test/master",
-                        "trusted_keys": [key]
+                        "trusted_keys_pem": [include_str!("data/repository-key.pem")]
                     }
                 }]
             },

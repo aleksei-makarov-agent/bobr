@@ -250,7 +250,7 @@ for command in "${installed_commands[@]}"; do
 done
 
 expected_build_info="$(printf \
-  '{"version":"%s","request_schema":"bobr-request-v7","provenance":{"git_commit":"%s","git_dirty":%s}}' \
+  '{"version":"%s","request_schema":"bobr-request-v8","provenance":{"git_commit":"%s","git_dirty":%s}}' \
   "${version}" "${git_commit}" "${git_dirty}")"
 staged_build_info="$("${install_stage}/bobr" --build-info)"
 [ "${staged_build_info}" = "${expected_build_info}" ] \

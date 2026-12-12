@@ -269,6 +269,21 @@ impl TrustedKeys {
         Ok(trusted)
     }
 
+    /// Loads Ed25519 SubjectPublicKeyInfo keys embedded as PEM text.
+    pub fn from_pem(keys: &[String]) -> Result<Self, RepositoryError> {
+        let mut trusted = Self::default();
+        for (index, pem) in keys.iter().enumerate() {
+            let key = VerifyingKey::from_public_key_pem(pem).map_err(|error| {
+                RepositoryError::configuration(format!(
+                    "failed to parse public key #{}: {error}",
+                    index + 1
+                ))
+            })?;
+            trusted.insert_public_key(key)?;
+        }
+        Ok(trusted)
+    }
+
     /// Parses and adds one pinned Ed25519 public-key file.
     pub fn insert_file(&mut self, path: &Path) -> Result<(), RepositoryError> {
         let bytes = std::fs::read(path).map_err(|error| {
@@ -283,6 +298,10 @@ impl TrustedKeys {
                 path.display()
             ))
         })?;
+        self.insert_public_key(key)
+    }
+
+    fn insert_public_key(&mut self, key: VerifyingKey) -> Result<(), RepositoryError> {
         let key_id: [u8; 32] = Sha256::digest(key.as_bytes()).into();
         self.insert(key_id.to_vec(), key)
             .map_err(|error| RepositoryError::configuration(error.to_string()))
@@ -618,21 +637,22 @@ mod tests {
                 .as_bytes(),
         )
         .unwrap();
-        std::fs::write(
-            &pem_path,
-            pem_signing
-                .verifying_key()
-                .to_public_key_pem(Default::default())
-                .unwrap(),
-        )
-        .unwrap();
+        let pem = pem_signing
+            .verifying_key()
+            .to_public_key_pem(Default::default())
+            .unwrap();
+        std::fs::write(&pem_path, &pem).unwrap();
 
         let keys = TrustedKeys::from_files(&[der_path, pem_path]).unwrap();
-        for signing in [der_signing, pem_signing] {
+        for signing in [&der_signing, &pem_signing] {
             let key_id: [u8; 32] = Sha256::digest(signing.verifying_key().as_bytes()).into();
-            let signed = master().sign(&key_id, &signing).unwrap();
+            let signed = master().sign(&key_id, signing).unwrap();
             keys.verify(&signed).unwrap();
         }
+        let embedded = TrustedKeys::from_pem(&[pem]).unwrap();
+        let key_id: [u8; 32] = Sha256::digest(pem_signing.verifying_key().as_bytes()).into();
+        let signed = master().sign(&key_id, &pem_signing).unwrap();
+        embedded.verify(&signed).unwrap();
 
         let invalid = temp.path().join("invalid.pub");
         std::fs::write(&invalid, b"not a public key").unwrap();
