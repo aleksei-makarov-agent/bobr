@@ -1,7 +1,7 @@
 use nickel_lang_core::error::Error;
 use nickel_lang_core::error::report::{ColorOpt, report_as_str};
 use nickel_lang_core::eval::value::{NickelValue, ValueContentRef, ValueContentRefMut};
-use nickel_lang_core::eval::{Closure, cache::CacheImpl};
+use nickel_lang_core::eval::{Closure, Environment, cache::CacheImpl};
 use nickel_lang_core::identifier::LocIdent;
 use nickel_lang_core::label::ty_path::Elem;
 use nickel_lang_core::parser::lexer::{Lexer, NormalToken, Token};
@@ -24,16 +24,8 @@ const RUNTIME: &str = include_str!("../runtime.ncl");
 pub(crate) type Options = BTreeMap<String, Arc<Node>>;
 
 pub(crate) enum Node {
-    Option(OptionSpec),
+    Scalar(ScalarSpec),
     Enum(EnumSpec),
-    OptionalRecord {
-        description: String,
-        children: Option<Options>,
-    },
-    OptionalScalar {
-        description: String,
-        state: OptionalScalar,
-    },
     Array(ArraySpec),
     Section {
         description: String,
@@ -43,23 +35,29 @@ pub(crate) enum Node {
 
 pub(crate) struct EnumSpec {
     pub(crate) description: String,
-    pub(crate) tags: Vec<String>,
+    pub(crate) choices: Vec<EnumChoice>,
     pub(crate) selected: usize,
+    pub(crate) payload: Option<Arc<Node>>,
 }
 
-pub(crate) enum OptionalScalar {
-    Set(EditValue),
-    Unset(Result<String, String>),
+pub(crate) struct EnumChoice {
+    pub(crate) tag: String,
+    pub(crate) initial: Result<String, String>,
+}
+
+impl EnumSpec {
+    pub(crate) fn tag(&self) -> &str {
+        &self.choices[self.selected].tag
+    }
 }
 
 pub(crate) struct ArraySpec {
     pub(crate) description: String,
     pub(crate) children: Vec<Arc<Node>>,
-    pub(crate) value: String,
-    pub(crate) element_default: String,
+    pub(crate) element_default: Result<String, String>,
 }
 
-pub(crate) struct OptionSpec {
+pub(crate) struct ScalarSpec {
     pub(crate) description: String,
     pub(crate) value: EditValue,
 }
@@ -113,16 +111,43 @@ impl EditValue {
     }
 }
 
-pub(crate) fn some(value: NickelValue) -> NickelValue {
-    NickelValue::enum_variant_posless("Some", Some(value))
-}
-
-pub(crate) fn optional_payload(value: &NickelValue) -> Option<&NickelValue> {
-    let variant = value.as_enum_variant()?;
-    if variant.tag.label() == "Some" {
-        variant.arg.as_ref()
-    } else {
-        None
+impl Node {
+    pub(crate) fn profile_source(&self) -> String {
+        match self {
+            Self::Scalar(spec) => match &spec.value {
+                EditValue::Bool(value) => value.to_string(),
+                EditValue::Number(value) => value.clone(),
+                EditValue::String(value) => NickelValue::string_posless(value.clone()).to_string(),
+            },
+            Self::Array(array) => {
+                let items: Vec<_> = array
+                    .children
+                    .iter()
+                    .map(|item| item.profile_source())
+                    .collect();
+                format!("[{}]", items.join(", "))
+            }
+            Self::Section { children, .. } => {
+                let fields: Vec<_> = children
+                    .iter()
+                    .map(|(name, node)| {
+                        format!(
+                            "{} = {}",
+                            ident_quoted(name.as_str()),
+                            node.profile_source()
+                        )
+                    })
+                    .collect();
+                format!("{{{}}}", fields.join(", "))
+            }
+            Self::Enum(spec) => {
+                let tag = NickelValue::enum_tag_posless(spec.tag()).to_string();
+                match &spec.payload {
+                    Some(payload) => format!("{tag} ({})", payload.profile_source()),
+                    None => tag,
+                }
+            }
+        }
     }
 }
 
@@ -226,7 +251,7 @@ impl Config {
         let config = program
             .eval()
             .map_err(|error| nickel_error(&program, error))?;
-        read_options(&mut program, &config, "")
+        read_options(&mut program, &config, &[], "")
     }
 
     pub(crate) fn save_and_generate(
@@ -295,6 +320,7 @@ impl Config {
 fn read_options(
     program: &mut Program<CacheImpl>,
     config: &NickelValue,
+    types: &[TypeHint],
     prefix: &str,
 ) -> Result<Options, String> {
     let record = config
@@ -323,10 +349,20 @@ fn read_options(
             return Err(format!("Missing value for option `{path}`"));
         };
         let value = eval_value(program, value)?;
+        let hints = types
+            .iter()
+            .filter_map(|hint| match &hint.typ.typ {
+                TypeF::Record(rows) => rows
+                    .find_row(name.ident())
+                    .map(|row| hint.with_type((*row.0.typ).clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
         let node = read_node(
             program,
             &value,
             &field.pending_contracts,
+            &hints,
             &path,
             metadata.doc().unwrap_or_default(),
         )?;
@@ -343,157 +379,135 @@ fn read_node(
     program: &mut Program<CacheImpl>,
     value: &NickelValue,
     contracts: &[RuntimeContract],
+    inherited: &[TypeHint],
     path: &str,
     description: &str,
 ) -> Result<Node, String> {
-    if let Some(variant) = value.as_enum_variant()
-        && matches!(variant.tag.label(), "None" | "Some")
-        && let Some(payload) = optional_payload_kind(program, contracts)?
-    {
-        let current = variant.arg.as_ref();
-        match payload {
-            OptionalPayload::Record => {
-                let children = current
-                    .map(|arg| {
-                        let record = eval_value(program, arg.clone())?;
-                        read_options(program, &record, path)
-                    })
-                    .transpose()?;
-                Ok(Node::OptionalRecord {
-                    description: description.to_owned(),
-                    children,
-                })
-            }
-            OptionalPayload::Scalar(default) => {
-                let state = if let Some(current) = current {
-                    let value = eval_value(program, current.clone())?;
-                    OptionalScalar::Set(EditValue::from_nickel(&value).ok_or_else(|| {
-                        format!("Unsupported value inside optional scalar `{path}`")
-                    })?)
-                } else {
-                    OptionalScalar::Unset(optional_scalar_initial(
-                        program, contracts, path, default,
-                    ))
-                };
-                Ok(Node::OptionalScalar {
-                    description: description.to_owned(),
-                    state,
-                })
-            }
-        }
-    } else if let Some(variant) = value.as_enum_variant()
-        && variant.arg.is_none()
-    {
-        let tags = enum_tags(program, contracts)?.ok_or_else(|| {
-            format!("Editable enum `{path}` needs a closed contract containing only tags")
-        })?;
-        let selected = tags
+    if let Some(variant) = value.as_enum_variant() {
+        let types = editor_types(program, contracts, inherited)?;
+        let variants = enum_variants(&types)
+            .ok_or_else(|| format!("Editable enum `{path}` needs a closed enumeration contract"))?;
+        let selected = variants
             .iter()
-            .position(|tag| tag == variant.tag.label())
+            .position(|choice| {
+                choice.id == variant.tag && choice.has_payload == variant.arg.is_some()
+            })
             .ok_or_else(|| format!("Current value of `{path}` is outside its enum choices"))?;
+        let payload = variant
+            .arg
+            .as_ref()
+            .map(|arg| {
+                let value = eval_value(program, arg.clone())?;
+                let payload_path = if value.as_record().is_some() || value.as_array().is_some() {
+                    path.to_owned()
+                } else {
+                    format!("{path}.value")
+                };
+                read_node(
+                    program,
+                    &value,
+                    &[],
+                    &variants[selected].types,
+                    &payload_path,
+                    "",
+                )
+                .map(Arc::new)
+            })
+            .transpose()?;
+        let choices = variants
+            .into_iter()
+            .map(|variant| {
+                let tag = variant.id.label();
+                let initial = enum_seed(program, &variant, &mut Vec::new())
+                    .and_then(|seed| checked_enum_seed(program, contracts, seed))
+                    .map(|value| value.to_string())
+                    .map_err(|error| format!("Cannot select '{tag}' for `{path}`.\n\n{error}"));
+                EnumChoice {
+                    tag: tag.to_owned(),
+                    initial,
+                }
+            })
+            .collect();
         Ok(Node::Enum(EnumSpec {
             description: description.to_owned(),
-            tags,
+            choices,
             selected,
+            payload,
         }))
     } else if let Some(array) = value.as_array() {
         let array = array.into_opt();
         let item_contracts = array.map_or(&[][..], |array| array.pending_contracts.as_slice());
-        let element_default = array_element_default(program, item_contracts, path)?;
+        let item_hints = inherited
+            .iter()
+            .filter_map(|hint| match &hint.typ.typ {
+                TypeF::Array(item) => Some(hint.with_type((**item).clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let item_types = editor_types(program, item_contracts, &item_hints)?;
         let item_path = format!("{path}[]");
+        let element_default = if let Some(variants) = enum_variants(&item_types) {
+            let first = variants
+                .first()
+                .ok_or_else(|| format!("No choices for `{item_path}`"))?;
+            enum_seed(program, first, &mut Vec::new())
+                .and_then(|seed| checked_enum_seed(program, item_contracts, seed))
+                .map(|value| value.to_string())
+                .map_err(|error| {
+                    format!("Cannot add '{}' to `{path}`.\n\n{error}", first.id.label())
+                })
+        } else {
+            Ok(array_element_default(program, item_contracts, &item_types, path)?.to_string())
+        };
         let mut children = Vec::new();
         if let Some(array) = array {
             for item in array.iter_with_pending_contracts(value.pos_idx()) {
                 let item = eval_value(program, item)?;
-                let node = read_node(program, &item, item_contracts, &item_path, "")?;
+                let node = read_node(program, &item, item_contracts, &item_hints, &item_path, "")?;
                 children.push(Arc::new(node));
             }
         }
         Ok(Node::Array(ArraySpec {
             description: description.to_owned(),
             children,
-            value: force_data(program, value.clone())?.to_string(),
-            element_default: element_default.to_string(),
+            element_default,
         }))
     } else if value.as_record().is_some() {
-        for contract in contracts {
-            if matches!(
-                editable_type(program, contract)?.map(|ty| ty.typ),
-                Some(TypeF::Dict { .. })
-            ) {
-                return Err(format!("Editable dictionary at `{path}`"));
-            }
+        let types = editor_types(program, contracts, inherited)?;
+        if types
+            .iter()
+            .any(|hint| matches!(hint.typ.typ, TypeF::Dict { .. }))
+        {
+            return Err(format!("Editable dictionary at `{path}`"));
         }
         Ok(Node::Section {
             description: description.to_owned(),
-            children: read_options(program, value, path)?,
+            children: read_options(program, value, &types, path)?,
         })
     } else {
         let value = EditValue::from_nickel(value)
             .ok_or_else(|| format!("Unsupported editable value at `{path}`"))?;
-        Ok(Node::Option(OptionSpec {
+        Ok(Node::Scalar(ScalarSpec {
             description: description.to_owned(),
             value,
         }))
     }
 }
 
-fn scalar_default(ty: &Type) -> Option<NickelValue> {
-    match ty.typ {
-        TypeF::Bool => Some(NickelValue::bool_false()),
-        TypeF::Number => Some(NickelValue::number_posless(0)),
-        TypeF::String => Some(NickelValue::string_posless("")),
-        _ => None,
-    }
-}
-
-fn optional_scalar_initial(
-    program: &mut Program<CacheImpl>,
-    contracts: &[RuntimeContract],
-    path: &str,
-    default: Option<NickelValue>,
-) -> Result<String, String> {
-    // A module can provide an initial value by replacing a null payload.
-    let seed = some(default.unwrap_or_else(NickelValue::null));
-    let checked =
-        RuntimeContract::apply_all(seed.clone(), contracts.iter().cloned(), seed.pos_idx());
-    let initial = force_data(program, checked)
-        .map_err(|error| format!("Cannot set `{path}` with its initial value.\n\n{error}"))?;
-    if optional_payload(&initial)
-        .and_then(EditValue::from_nickel)
-        .is_none()
-    {
-        return Err(format!("Expected a scalar initial value for `{path}`"));
-    }
-    Ok(initial.to_string())
-}
-
 fn array_element_default(
     program: &mut Program<CacheImpl>,
     contracts: &[RuntimeContract],
+    types: &[TypeHint],
     path: &str,
 ) -> Result<NickelValue, String> {
-    let mut inferred = None;
-    for contract in contracts {
-        if let Some(ty) = editable_type(program, contract)? {
-            let value = match &ty.typ {
-                TypeF::Record(_) => Some(NickelValue::empty_record()),
-                TypeF::Array(_) => Some(NickelValue::array_posless(Default::default(), Vec::new())),
-                TypeF::Dict { .. } => return Err(format!("Editable dictionary at `{path}[]`")),
-                TypeF::Enum(_) if option_payload_type(&ty).is_some() => {
-                    Some(NickelValue::enum_tag_posless("None"))
-                }
-                _ => scalar_default(&ty),
-            };
-            inferred = inferred.or(value);
-        } else if eval_value(program, contract.contract.clone())?
-            .as_record()
-            .is_some()
-        {
-            inferred = inferred.or(Some(NickelValue::empty_record()));
-        }
+    if types
+        .iter()
+        .any(|hint| matches!(hint.typ.typ, TypeF::Dict { .. }))
+    {
+        return Err(format!("Editable dictionary at `{path}[]`"));
     }
-    let value = inferred.ok_or_else(|| format!("Missing array element default for `{path}`"))?;
+    let value = seed_for_types(program, types, &mut Vec::new())?
+        .ok_or_else(|| format!("Missing array element default for `{path}`"))?;
     let checked =
         RuntimeContract::apply_all(value.clone(), contracts.iter().cloned(), value.pos_idx());
     force_data(program, checked)
@@ -514,105 +528,180 @@ fn label_type(contract: &RuntimeContract) -> Option<Type> {
     Some(ty)
 }
 
-fn editable_type(
-    program: &mut Program<CacheImpl>,
-    contract: &RuntimeContract,
-) -> Result<Option<Type>, String> {
-    match label_type(contract) {
-        Some(ty) if !matches!(ty.typ, TypeF::Contract(_)) => Ok(Some(ty)),
-        _ => Ok(eval_value(program, contract.contract.clone())?
-            .as_type()
-            .map(|data| data.typ.clone())),
+#[derive(Clone)]
+struct TypeHint {
+    typ: Type,
+    // Payload contracts can refer to bindings captured by the enum contract.
+    env: Environment,
+}
+
+impl TypeHint {
+    fn with_type(&self, typ: Type) -> Self {
+        Self {
+            typ,
+            env: self.env.clone(),
+        }
+    }
+
+    fn resolve(self, program: &mut Program<CacheImpl>) -> Result<Self, String> {
+        let TypeF::Contract(expression) = &self.typ.typ else {
+            return Ok(self);
+        };
+        let value = program
+            .eval_closure(Closure {
+                value: expression.clone(),
+                env: self.env.clone(),
+            })
+            .map_err(|error| nickel_error(program, error.into()))?;
+        Ok(if let Some(ty) = value.as_type() {
+            Self {
+                typ: ty.typ.clone(),
+                env: contract_env(&ty.contract).unwrap_or(self.env),
+            }
+        } else {
+            self.with_type(Type::from(TypeF::Contract(value)))
+        })
     }
 }
 
-fn enum_tags(
+fn contract_env(value: &NickelValue) -> Option<Environment> {
+    Some(value.as_thunk()?.get_owned().env)
+}
+
+fn editor_types(
     program: &mut Program<CacheImpl>,
     contracts: &[RuntimeContract],
-) -> Result<Option<Vec<String>>, String> {
-    let mut choices: Option<Vec<String>> = None;
+    inherited: &[TypeHint],
+) -> Result<Vec<TypeHint>, String> {
+    let mut hints = inherited.to_vec();
     for contract in contracts {
-        let Some(TypeF::Enum(rows)) = editable_type(program, contract)?.map(|ty| ty.typ) else {
+        let env = contract_env(&contract.contract).unwrap_or_default();
+        let typ = match label_type(contract) {
+            Some(typ) if !matches!(typ.typ, TypeF::Contract(_)) => typ,
+            _ => Type::from(TypeF::Contract(contract.contract.clone())),
+        };
+        hints.push(TypeHint { typ, env });
+    }
+    hints
+        .into_iter()
+        .map(|hint| hint.resolve(program))
+        .collect()
+}
+
+struct Variant {
+    id: LocIdent,
+    has_payload: bool,
+    types: Vec<TypeHint>,
+}
+
+fn enum_variants(types: &[TypeHint]) -> Option<Vec<Variant>> {
+    let mut choices: Option<Vec<Variant>> = None;
+    for hint in types {
+        let TypeF::Enum(rows) = &hint.typ.typ else {
             continue;
         };
-        let tags: Option<Vec<_>> = rows
+        let rows: Option<Vec<_>> = rows
             .iter()
             .map(|row| match row {
-                EnumRowsIteratorItem::Row(row) if row.typ.is_none() => {
-                    Some(row.id.label().to_owned())
-                }
-                _ => None,
+                EnumRowsIteratorItem::Row(row) => Some(row),
+                EnumRowsIteratorItem::TailVar(_) => None,
             })
             .collect();
-        if let Some(tags) = tags {
-            if let Some(choices) = &mut choices {
-                choices.retain(|tag| tags.contains(tag));
-            } else {
-                choices = Some(tags);
-            }
+        let Some(rows) = rows else { continue };
+        if let Some(choices) = &mut choices {
+            choices.retain_mut(|choice| {
+                let Some(row) = rows
+                    .iter()
+                    .find(|row| row.id == choice.id && row.typ.is_some() == choice.has_payload)
+                else {
+                    return false;
+                };
+                if let Some(typ) = &row.typ {
+                    choice.types.push(hint.with_type((**typ).clone()));
+                }
+                true
+            });
+        } else {
+            choices = Some(
+                rows.into_iter()
+                    .map(|row| Variant {
+                        id: row.id,
+                        has_payload: row.typ.is_some(),
+                        types: row
+                            .typ
+                            .iter()
+                            .map(|typ| hint.with_type((**typ).clone()))
+                            .collect(),
+                    })
+                    .collect(),
+            );
         }
     }
-    Ok(choices)
+    choices
 }
 
-fn option_payload_type(typ: &Type) -> Option<Box<Type>> {
-    let TypeF::Enum(rows) = &typ.typ else {
-        return None;
-    };
-    if rows.iter().count() == 2 && rows.find_row("None".into())?.0.typ.is_none() {
-        rows.find_row("Some".into())?.0.typ
+fn enum_seed(
+    program: &mut Program<CacheImpl>,
+    variant: &Variant,
+    ancestors: &mut Vec<LocIdent>,
+) -> Result<NickelValue, String> {
+    let payload = if variant.has_payload {
+        if ancestors
+            .iter()
+            .any(|id| id.ident() == variant.id.ident() && id.pos == variant.id.pos)
+        {
+            return Err("The initial value would contain a recursive variant.".to_owned());
+        }
+        ancestors.push(variant.id);
+        let types = editor_types(program, &[], &variant.types)?;
+        let seed = seed_for_types(program, &types, ancestors)?;
+        ancestors.pop();
+        Some(seed.unwrap_or_else(NickelValue::null))
     } else {
         None
+    };
+    Ok(NickelValue::enum_variant_posless(variant.id, payload))
+}
+
+fn seed_for_types(
+    program: &mut Program<CacheImpl>,
+    types: &[TypeHint],
+    ancestors: &mut Vec<LocIdent>,
+) -> Result<Option<NickelValue>, String> {
+    if let Some(variants) = enum_variants(types) {
+        let first = variants.first().ok_or("The enumeration has no choices.")?;
+        return enum_seed(program, first, ancestors).map(Some);
     }
+    Ok(types.iter().find_map(|hint| match &hint.typ.typ {
+        TypeF::Bool => Some(NickelValue::bool_false()),
+        TypeF::Number => Some(NickelValue::number_posless(0)),
+        TypeF::String => Some(NickelValue::string_posless("")),
+        TypeF::Record(_) => Some(NickelValue::empty_record()),
+        TypeF::Array(_) => Some(NickelValue::array_posless(Default::default(), Vec::new())),
+        TypeF::Contract(value) if value.as_record().is_some() => Some(NickelValue::empty_record()),
+        _ => None,
+    }))
 }
 
-enum OptionalPayload {
-    Record,
-    Scalar(Option<NickelValue>),
-}
-
-fn optional_payload_kind(
+fn checked_enum_seed(
     program: &mut Program<CacheImpl>,
     contracts: &[RuntimeContract],
-) -> Result<Option<OptionalPayload>, String> {
-    let mut opaque = false;
-    for contract in contracts {
-        let payload = editable_type(program, contract)?
-            .as_ref()
-            .and_then(option_payload_type);
-        let Some(payload) = payload else {
-            continue;
-        };
-        let payload = match &payload.typ {
-            TypeF::Contract(expression) => {
-                // A parameterized Option captures its payload contract in the evaluated thunk.
-                let mut closure = Closure::from(expression.clone());
-                if let Some(thunk) = contract.contract.as_thunk() {
-                    closure.env = thunk.get_owned().env;
-                }
-                let value = program
-                    .eval_closure(closure)
-                    .map_err(|error| nickel_error(program, error.into()))?;
-                if value.as_record().is_some() {
-                    return Ok(Some(OptionalPayload::Record));
-                }
-                let Some(value) = value.as_type() else {
-                    opaque = true;
-                    continue;
-                };
-                value.typ.clone()
-            }
-            _ => *payload,
-        };
-        if matches!(payload.typ, TypeF::Record(_)) {
-            return Ok(Some(OptionalPayload::Record));
-        }
-        if let Some(default) = scalar_default(&payload) {
-            return Ok(Some(OptionalPayload::Scalar(Some(default))));
-        }
-        opaque |= matches!(payload.typ, TypeF::Dyn);
+    seed: NickelValue,
+) -> Result<NickelValue, String> {
+    let mut leaf = &seed;
+    while let Some(payload) = leaf
+        .as_enum_variant()
+        .and_then(|variant| variant.arg.as_ref())
+    {
+        leaf = payload;
     }
-    Ok(opaque.then_some(OptionalPayload::Scalar(None)))
+    if leaf.as_record().is_some() || leaf.as_array().is_some() {
+        // Let the project fill record fields at their normal priorities.
+        return Ok(seed);
+    }
+    let checked =
+        RuntimeContract::apply_all(seed.clone(), contracts.iter().cloned(), seed.pos_idx());
+    force_data(program, checked)
 }
 
 fn eval_value(program: &mut Program<CacheImpl>, value: NickelValue) -> Result<NickelValue, String> {
@@ -976,41 +1065,41 @@ mod tests {
         assert_eq!(hosts.description, "Additional hosts.");
         assert!(matches!(
             hosts.children[0].as_ref(),
-            Node::Option(OptionSpec { value: EditValue::String(value), .. }) if value == "example.org"
+            Node::Scalar(ScalarSpec { value: EditValue::String(value), .. }) if value == "example.org"
         ));
         let Node::Array(peers) = settings["peers"].as_ref() else {
             panic!("peers should be an array");
         };
-        assert_eq!(peers.element_default, "{}");
+        assert_eq!(peers.element_default.as_deref().unwrap(), "{}");
         let Node::Section { children: peer, .. } = peers.children[0].as_ref() else {
             panic!("peer should be a record");
         };
         assert!(matches!(
             peer["host"].as_ref(),
-            Node::Option(OptionSpec { value: EditValue::String(value), .. }) if value == "localhost"
+            Node::Scalar(ScalarSpec { value: EditValue::String(value), .. }) if value == "localhost"
         ));
         assert!(matches!(
             peer["ports"].as_ref(),
-            Node::Array(ports) if ports.element_default == "0" && ports.children.len() == 1
+            Node::Array(ports) if ports.element_default.as_deref() == Ok("0") && ports.children.len() == 1
         ));
         let Node::Array(matrix) = settings["matrix"].as_ref() else {
             panic!("matrix should be an array");
         };
         assert_eq!(
-            read_editor_data(matrix.element_default.clone()).unwrap(),
+            read_editor_data(matrix.element_default.clone().unwrap()).unwrap(),
             NickelValue::array_posless(Default::default(), Vec::new()),
         );
         assert!(matches!(
             matrix.children[0].as_ref(),
-            Node::Array(row) if row.element_default == "0" && row.children.is_empty()
+            Node::Array(row) if row.element_default.as_deref() == Ok("0") && row.children.is_empty()
         ));
         let Node::Array(peers) = settings["optional_peers"].as_ref() else {
             panic!("optional peers should be an array");
         };
-        assert_eq!(peers.element_default, "'None");
+        assert_eq!(peers.element_default.as_deref().unwrap(), "'None");
         assert!(matches!(
             peers.children[0].as_ref(),
-            Node::OptionalRecord { children: None, .. }
+            Node::Enum(spec) if spec.tag() == "None" && spec.payload.is_none()
         ));
     }
 
@@ -1085,14 +1174,21 @@ mod tests {
         )
         .unwrap();
         let config = program.eval().unwrap();
-        let options = read_options(&mut program, &config, "").unwrap();
+        let options = read_options(&mut program, &config, &[], "").unwrap();
         let Node::Section { children, .. } = options["qemu"].as_ref() else {
             panic!("expected a QEMU section");
         };
         let Node::Enum(image) = children["image"].as_ref() else {
             panic!("expected an image enumeration");
         };
-        assert_eq!(image.tags, ["plain", "gnome"]);
+        assert_eq!(
+            image
+                .choices
+                .iter()
+                .map(|choice| choice.tag.as_str())
+                .collect::<Vec<_>>(),
+            ["plain", "gnome"]
+        );
         assert_eq!(image.selected, 1);
 
         let Node::Array(items) = options["items"].as_ref() else {
@@ -1103,21 +1199,18 @@ mod tests {
         };
         assert!(matches!(
             children["mode"].as_ref(),
-            Node::Enum(mode) if mode.tags == ["auto", "manual"] && mode.selected == 0
+            Node::Enum(mode) if mode.choices.len() == 2 && mode.tag() == "auto"
         ));
     }
 
     #[test]
-    fn optional_scalars_keep_outer_and_payload_defaults_separate() {
+    fn enum_variants_keep_outer_and_payload_defaults_separate() {
         let directory = tempfile::tempdir().unwrap();
         let entry = directory.path().join("settings.ncl");
-        let option = Path::new(env!("CARGO_MANIFEST_DIR")).join("lib/option.ncl");
         fs::write(
             &entry,
-            format!(
-                "let {{ Option }} = import {} in\n{}",
-                nickel_path(&option).unwrap(),
                 r#"
+                let Option = fun T => [| 'None, 'Some T |] in
                 let WithDefault = fun T initial =>
                   std.contract.custom (fun label value =>
                     std.contract.check T label (if value == null then initial else value)
@@ -1136,12 +1229,15 @@ mod tests {
                       invalid | Option (WithDefault Port 0) | default = 'None,
                       name_server | Option (WithDefault String "dns.local") | default = 'None,
                       inherited_port | Option Port | default = 'Some 8443,
+                      mode | [| 'Disabled, 'Count Number, 'Nested [| 'Local, 'Remote Port |], 'Groups (Array (Option Number)) |]
+                        | default = 'Disabled,
+                      policies | Array [| 'Fixed { rows | Number | default = 5 }, 'Auto |] | default = [],
+                      ports | Array [| 'Explicit Port, 'Auto |] | default = [],
                     } & definitions,
                     outputs = [],
                   },
                 }
                 "#,
-            ),
         )
         .unwrap();
         let config = Config::new(&entry, None).unwrap();
@@ -1156,32 +1252,68 @@ mod tests {
         ] {
             assert!(matches!(
                 options[name].as_ref(),
-                Node::OptionalScalar { state: OptionalScalar::Unset(Ok(initial)), .. }
-                if initial == expected
+                Node::Enum(spec) if spec.choices[1].initial.as_deref() == Ok(expected)
             ));
         }
         assert!(matches!(
             options["invalid"].as_ref(),
-            Node::OptionalScalar { state: OptionalScalar::Unset(Err(error)), .. }
-            if error.contains("Cannot set `invalid`")
+            Node::Enum(spec) if spec.choices[1].initial.as_ref().is_err_and(|error|
+                error.contains("Cannot select 'Some' for `invalid`"))
         ));
         assert!(matches!(
             options["inherited_port"].as_ref(),
-            Node::OptionalScalar { state: OptionalScalar::Set(EditValue::Number(number)), .. }
-            if number == "8443"
+            Node::Enum(spec) if matches!(spec.payload.as_deref(),
+                Some(Node::Scalar(scalar)) if scalar.value == EditValue::Number("8443".into()))
         ));
 
         let options = config.evaluate("{ port = 'Some null }").unwrap();
         assert!(matches!(
             options["port"].as_ref(),
-            Node::OptionalScalar { state: OptionalScalar::Set(EditValue::Number(number)), .. }
-            if number == "443"
+            Node::Enum(spec) if matches!(spec.payload.as_deref(),
+                Some(Node::Scalar(scalar)) if scalar.value == EditValue::Number("443".into()))
         ));
         assert!(config.evaluate("{ port = 'Some 0 }").is_err());
+
+        let Node::Array(policies) = options["policies"].as_ref() else {
+            panic!("expected an array")
+        };
+        assert!(matches!(options["ports"].as_ref(), Node::Array(ports)
+            if ports.element_default.as_ref().is_err_and(|error| error.contains("Cannot add 'Explicit' to `ports`"))));
+        let initial = policies.element_default.as_ref().unwrap();
+        let options = config
+            .evaluate(&format!(
+                "{{ policies = [{initial}], mode = 'Nested 'Local }}"
+            ))
+            .unwrap();
+        let Node::Array(policies) = options["policies"].as_ref() else {
+            panic!("expected an array")
+        };
+        let Node::Enum(policy) = policies.children[0].as_ref() else {
+            panic!("expected an enum item")
+        };
+        let Some(Node::Section { children, .. }) = policy.payload.as_deref() else {
+            panic!("expected a record")
+        };
+        assert!(
+            matches!(children["rows"].as_ref(), Node::Scalar(spec) if spec.value == EditValue::Number("5".into()))
+        );
+        assert!(
+            matches!(options["mode"].as_ref(), Node::Enum(spec) if matches!(spec.payload.as_deref(),
+            Some(Node::Enum(nested)) if nested.tag() == "Local"))
+        );
+
+        let options = config
+            .evaluate("{ mode = 'Groups ['None, 'Some 14] }")
+            .unwrap();
+        assert!(
+            matches!(options["mode"].as_ref(), Node::Enum(spec) if matches!(spec.payload.as_deref(),
+            Some(Node::Array(array)) if array.children.len() == 2 &&
+                array.element_default.as_deref() == Ok("'None")))
+        );
     }
 
     #[test]
-    fn optional_record_round_trips_sparse_profile() {
+    fn enum_record_round_trips_sparse_profile() {
         let directory = tempfile::tempdir().unwrap();
         let entry = directory.path().join("machine.ncl");
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/machine.ncl");
@@ -1192,25 +1324,28 @@ mod tests {
         let options = configuration.evaluate(&definitions.to_string()).unwrap();
         assert!(matches!(
             options["openssh"].as_ref(),
-            Node::OptionalRecord { children: None, .. }
+            Node::Enum(spec) if spec.tag() == "Disabled" && spec.payload.is_none()
         ));
 
-        let openssh = read_editor_data("'Some { ports = [{ port = 2222 }, {}] }".into()).unwrap();
+        let openssh =
+            read_editor_data("'Enabled { ports = [{ port = 2222 }, {}] }".into()).unwrap();
         set_record_field(&mut definitions, "openssh", Some(openssh));
         let options = configuration.evaluate(&definitions.to_string()).unwrap();
-        let Node::OptionalRecord {
-            children: Some(fields),
-            ..
-        } = options["openssh"].as_ref()
+        let Node::Enum(openssh) = options["openssh"].as_ref() else {
+            panic!("OpenSSH should be an enum");
+        };
+        let Some(Node::Section {
+            children: fields, ..
+        }) = openssh.payload.as_deref()
         else {
             panic!("enabled OpenSSH should expose its fields");
         };
-        let Node::Option(open_firewall) = fields["open_firewall"].as_ref() else {
+        let Node::Scalar(open_firewall) = fields["open_firewall"].as_ref() else {
             panic!("OpenSSH firewall setting should be editable");
         };
         assert_eq!(open_firewall.value, EditValue::Bool(true));
         assert!(
-            matches!(fields["ports"].as_ref(), Node::Array(ports) if ports.element_default == "{}")
+            matches!(fields["ports"].as_ref(), Node::Array(ports) if ports.element_default.as_deref() == Ok("{}"))
         );
 
         configuration
@@ -1233,12 +1368,12 @@ mod tests {
         set_record_field(
             &mut definitions,
             "openssh",
-            Some(NickelValue::enum_tag_posless("None")),
+            Some(NickelValue::enum_tag_posless("Disabled")),
         );
         let options = configuration.evaluate(&definitions.to_string()).unwrap();
         assert!(matches!(
             options["openssh"].as_ref(),
-            Node::OptionalRecord { children: None, .. }
+            Node::Enum(spec) if spec.tag() == "Disabled" && spec.payload.is_none()
         ));
         let written = configuration
             .save_and_generate(&definitions.to_string(), true)

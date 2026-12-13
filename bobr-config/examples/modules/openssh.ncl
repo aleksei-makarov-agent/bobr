@@ -1,25 +1,24 @@
 let Module = import "../lib/module.ncl" in
-let { Option } = import "../lib/option.ncl" in
 let system = import "system.ncl" in
 let firewall = import "firewall.ncl" in
 let Port = import "port-type.ncl" in
 (system & firewall & {
   Schema.openssh
-    | Option {
+    | [| 'Disabled, 'Enabled {
       open_firewall | Bool | doc "Allow incoming connections to the OpenSSH server through the firewall." | default = true,
       ports | Array {
         port | Port | doc "Port number." | default = 22,
       } | doc "TCP ports on which the OpenSSH server listens." | default = [{}],
-    }
+    } |]
     | doc "Enable the OpenSSH server in the guest."
-    | default = 'None,
+    | default = 'Disabled,
 
   config.system = {
-    packages_contributions.openssh = if config.openssh == 'None then [] else ["openssh"],
-    enabled_units_contributions.openssh = if config.openssh == 'None then [] else ["sshd.service"],
+    packages_contributions.openssh = if config.openssh == 'Disabled then [] else ["openssh"],
+    enabled_units_contributions.openssh = if config.openssh == 'Disabled then [] else ["sshd.service"],
     files_contributions = config.openssh |> match {
-      'None => {},
-      'Some ssh => {
+      'Disabled => {},
+      'Enabled ssh => {
         "etc/ssh/sshd_config" =
           let port_lines =
             ssh.ports
@@ -32,7 +31,7 @@ let Port = import "port-type.ncl" in
   },
 
   config.firewall.tcp_ports_contributions.openssh = config.openssh |> match {
-    'None => [],
-    'Some ssh => if ssh.open_firewall then std.array.map (fun { port } => port) ssh.ports else [],
+    'Disabled => [],
+    'Enabled ssh => if ssh.open_firewall then std.array.map (fun { port } => port) ssh.ports else [],
   },
 }) | Module

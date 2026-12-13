@@ -80,6 +80,10 @@ attributes in `bobr.build.goals` and writes `run-qemu.sh`. The
 for the [request](./REQUEST.md). Bobr allocates a run when it executes the request.
 See [Getting Started](./GETTING_STARTED.md#configure-a-request) for the commands.
 
+Set `bobr.build.progress` to `'Auto` for automatic sizing, `'Summary` for the
+status lines only, or a variant such as `'Fixed 5` to set the maximum number
+of activity rows.
+
 Set host-specific acquisition limits in `bobr.build.limits.per_host` as a
 list of unique host names and positive limits.
 

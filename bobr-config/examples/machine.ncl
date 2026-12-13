@@ -13,8 +13,12 @@ let rec to_json = fun value =>
     std.array.map to_json value
   else
     value |> match {
-      'None => null,
-      'Some payload => to_json payload,
+      'Disabled => null,
+      'Enabled settings => to_json settings,
+      'Hidden => null,
+      'Text text => text,
+      'SystemDefault => null,
+      'Override value => value,
       other => other,
     }
 in

@@ -3,7 +3,7 @@
 A terminal configuration editor and file generator for Nickel projects.
 
 Run `bobr-config --init-lib` in your project directory to create
-`lib/module.ncl`, `lib/meta.ncl`, `lib/option.ncl`, and `lib/README.txt` from
+`lib/module.ncl`, `lib/meta.ncl`, and `lib/README.txt` from
 the bundled library. The command fills in missing files and reports any
 mismatches before writing.
 
@@ -38,7 +38,8 @@ bobr-config --generate --work-dir examples examples/machine.ncl
 
 Both commands write `examples/machine.json` and the guest files from
 `system.files_contributions` under `examples/etc/`.
-Turn on `openssh` with **Set** to edit its ports and firewall setting.
+Select `Enabled` for `openssh`, then expand it to edit its ports and firewall
+setting.
 Add an item to `system.files` to configure another guest file.
 Choose `diagnostics.journal_storage` to configure how journald stores logs.
 In `machine.json`, enabled optional records appear as objects and disabled
@@ -63,26 +64,29 @@ Output = { path, format, content, executable? }
 - The editor shows the saved value or the value from `config`. It accepts
   plain text for strings, number literals for numbers, and checkboxes for
   booleans. Editable dictionaries cause an error.
-- A closed tag enumeration such as `[| 'auto, 'volatile, 'persistent |]`
-  opens a list of choices. The profile stores the selected Nickel tag.
+- Closed enumerations open a list of choices in declaration order. A variant
+  such as `'Fixed { rows = 5 }` has an argument. Edit scalar arguments next to
+  the list using **Tab**, and expand record, array, and nested enumeration
+  arguments from the tree.
 - Arrays have numbered children. **Add** appends an item, and **Add after**
   and **Remove** act on the selected item. The profile stores the entire
   array. **Reset** on the outer array removes its override.
-- A new array item starts with `""`, `0`, `false`, `[]`, `'None`, or `{}`,
-  depending on the element type. For records, Nickel fills fields from the
-  element contract. For example, `Array { port | Port | default = 22 }`
-  adds a record whose port defaults to 22.
-- Use `field | Option T` from `lib/option.ncl` for optional records, strings,
-  numbers, and booleans. **Set** enables the record with its field defaults or
-  starts the scalar at `""`, `0`, or `false`. To supply another initial value,
-  use a module-local payload contract that fills and checks a `null` payload.
-  See [`examples/modules/system.ncl`](examples/modules/system.ncl).
-- The profile uses `'None` for an explicitly unset option and `'Some value`
-  for a set option. Reset removes the selected override.
+- New array items and newly selected arguments start with `""`, `0`, `false`,
+  `[]`, or `{}` according to their contract. **Add** in an array of
+  enumerations starts with the first declared choice. Nickel fills record
+  defaults. A custom argument contract can supply an initial value by replacing
+  `null`.
+  See [`examples/modules/system.ncl`](examples/modules/system.ncl) for examples.
+- The profile stores enumeration values in Nickel syntax. The first edit to an
+  inherited argument preserves its current editable fields. Choosing another
+  variant replaces the argument. **Reset** removes the entire enumeration
+  override so the project supplies the value again.
 - `outputs` describes the files to generate. The project supplies an
   absolute `path` for each file. The generator creates missing parent
   directories and evaluates `content` at generation time. Format `text`
-  writes a string verbatim. Formats `json` and `toml` serialize the value.
+  writes a string verbatim. Formats `json` and `toml` serialize the value,
+  so project rules must convert enumeration variants with arguments to
+  serializable data first.
   `executable` is a boolean that defaults to `false`. Set it to `true` to
   grant execute permission to the file owner.
   A symbolic link at the output path is followed if its target exists and

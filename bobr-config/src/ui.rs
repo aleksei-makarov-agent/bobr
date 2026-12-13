@@ -2,8 +2,7 @@ mod terminal;
 
 use crate::GENERATING;
 use crate::config::{
-    Config, EditValue, EnumSpec, Node, OptionalScalar, Options, optional_payload, read_editor_data,
-    record_field, set_record_field, some,
+    Config, EditValue, EnumSpec, Node, Options, read_editor_data, record_field, set_record_field,
 };
 use cursive::align::HAlign;
 use cursive::event::{Event, EventResult, EventTrigger, Key};
@@ -30,7 +29,7 @@ use std::time::Instant;
 
 #[derive(Clone)]
 struct Row {
-    path: Vec<PathPart>,
+    path: Vec<PathKey>,
     node: Arc<Node>,
     name: String,
     value: Option<EditValue>,
@@ -40,12 +39,8 @@ struct Row {
 enum PathKey {
     Field(String),
     Index(usize),
-}
-
-#[derive(Clone)]
-struct PathPart {
-    key: PathKey,
-    optional: bool,
+    Payload,
+    NestedEnum,
 }
 
 struct Session {
@@ -65,50 +60,34 @@ struct Generation {
 
 struct SaveResult {
     profile: String,
-    edit: Option<(Vec<PathPart>, Option<Options>)>,
+    edit: Option<(Vec<PathKey>, Option<Options>)>,
     outputs: Result<Vec<PathBuf>, String>,
 }
 
-fn field_or_item<'a>(record: &'a NickelValue, key: &PathKey) -> Option<&'a NickelValue> {
+fn child_value<'a>(value: &'a NickelValue, key: &PathKey) -> Option<&'a NickelValue> {
     match key {
-        PathKey::Field(name) => record_field(record, name),
-        PathKey::Index(index) => record.as_array()?.into_opt()?.array.get(*index),
+        PathKey::Field(name) => record_field(value, name),
+        PathKey::Index(index) => value.as_array()?.into_opt()?.array.get(*index),
+        PathKey::Payload | PathKey::NestedEnum => value.as_enum_variant()?.arg.as_ref(),
     }
 }
 
-fn lookup<'a>(record: &'a NickelValue, path: &[PathPart]) -> Option<&'a NickelValue> {
-    let (last, parents) = path.split_last()?;
-    let parent = parents.iter().try_fold(record, |record, part| {
-        let value = field_or_item(record, &part.key)?;
-        if part.optional {
-            optional_payload(value)
-        } else {
-            Some(value)
-        }
-    })?;
-    field_or_item(parent, &last.key)
+fn lookup<'a>(value: &'a NickelValue, path: &[PathKey]) -> Option<&'a NickelValue> {
+    path.iter().try_fold(value, child_value)
 }
 
-fn update(record: &mut NickelValue, path: &[PathPart], definition: Option<NickelValue>) {
-    let (part, rest) = path.split_first().expect("option path is nonempty");
+fn update(value: &mut NickelValue, path: &[PathKey], definition: Option<NickelValue>) {
+    let (key, rest) = path.split_first().expect("option path is nonempty");
     let replacement = if rest.is_empty() {
         definition
     } else {
-        let existing = field_or_item(record, &part.key).and_then(|value| {
-            if part.optional {
-                optional_payload(value)
-            } else {
-                Some(value)
-            }
-        });
+        let existing = child_value(value, key);
         if existing.is_none() && definition.is_none() {
             return;
         }
         let mut child = existing.cloned().unwrap_or_else(NickelValue::empty_record);
         update(&mut child, rest, definition);
-        if part.optional {
-            Some(some(child))
-        } else if matches!(part.key, PathKey::Field(_))
+        if matches!(key, PathKey::Field(_))
             && child.as_record().is_some_and(|fields| fields.is_empty())
         {
             None
@@ -116,12 +95,19 @@ fn update(record: &mut NickelValue, path: &[PathPart], definition: Option<Nickel
             Some(child)
         }
     };
-    match &part.key {
-        PathKey::Field(name) => set_record_field(record, name, replacement),
+    match key {
+        PathKey::Field(name) => set_record_field(value, name, replacement),
         PathKey::Index(index) => {
-            let mut items = array_items(record);
+            let mut items = array_items(value);
             items[*index] = replacement.expect("array items are edited or removed from the array");
-            *record = array_value(items);
+            *value = array_value(items);
+        }
+        PathKey::Payload | PathKey::NestedEnum => {
+            let tag = value
+                .as_enum_variant()
+                .expect("expected an enum variant")
+                .tag;
+            *value = NickelValue::enum_variant_posless(tag, replacement);
         }
     }
 }
@@ -140,46 +126,65 @@ fn array_value(items: Vec<NickelValue>) -> NickelValue {
     NickelValue::array_posless(items.into_iter().collect(), Vec::new())
 }
 
-fn path_keys(path: &[PathPart]) -> impl Iterator<Item = &PathKey> {
-    path.iter().map(|part| &part.key)
-}
-
-fn option_at<'a, 'p>(
-    options: &'a Options,
-    mut path: impl Iterator<Item = &'p PathKey>,
-) -> Option<&'a Node> {
-    let PathKey::Field(name) = path.next()? else {
+fn option_at<'a>(options: &'a Options, path: &[PathKey]) -> Option<&'a Node> {
+    let (PathKey::Field(name), rest) = path.split_first()? else {
         return None;
     };
-    path.try_fold(options.get(name)?.as_ref(), |node, key| match (node, key) {
-        (
-            Node::Section { children, .. }
-            | Node::OptionalRecord {
-                children: Some(children),
-                ..
-            },
-            PathKey::Field(name),
-        ) => children.get(name).map(Arc::as_ref),
-        (Node::Array(array), PathKey::Index(index)) => array.children.get(*index).map(Arc::as_ref),
-        _ => None,
-    })
+    rest.iter()
+        .try_fold(options.get(name)?.as_ref(), |node, key| match (node, key) {
+            (Node::Section { children, .. }, PathKey::Field(name)) => {
+                children.get(name).map(Arc::as_ref)
+            }
+            (Node::Array(array), PathKey::Index(index)) => {
+                array.children.get(*index).map(Arc::as_ref)
+            }
+            (Node::Enum(spec), PathKey::Payload | PathKey::NestedEnum) => spec.payload.as_deref(),
+            _ => None,
+        })
 }
 
 fn update_profile(
     profile: &mut NickelValue,
     options: &Options,
-    path: &[PathPart],
+    path: &[PathKey],
     value: Option<NickelValue>,
 ) -> Result<(), String> {
-    for (depth, part) in path.iter().enumerate() {
-        if matches!(part.key, PathKey::Index(_)) && lookup(profile, &path[..depth]).is_none() {
-            let Some(Node::Array(array)) = option_at(options, path_keys(&path[..depth])) else {
-                unreachable!("array index must have an array parent");
-            };
+    for (depth, key) in path.iter().enumerate() {
+        let parent_path = &path[..depth];
+        let saved = lookup(profile, parent_path);
+        let seed = match key {
+            PathKey::Index(_) if saved.and_then(|array| child_value(array, key)).is_none() => {
+                option_at(options, parent_path)
+            }
+            PathKey::Payload | PathKey::NestedEnum => {
+                let Some(node @ Node::Enum(spec)) = option_at(options, parent_path) else {
+                    unreachable!("a payload must have an enumeration parent");
+                };
+                let usable = saved
+                    .and_then(NickelValue::as_enum_variant)
+                    .is_some_and(|variant| {
+                        let Some(arg) = &variant.arg else {
+                            return false;
+                        };
+                        let same_shape = match path.get(depth + 1) {
+                            Some(PathKey::Field(_)) => arg.as_record().is_some(),
+                            Some(PathKey::Index(_)) => arg.as_array().is_some(),
+                            Some(PathKey::Payload | PathKey::NestedEnum) => {
+                                arg.as_enum_variant().is_some()
+                            }
+                            None => true,
+                        };
+                        variant.tag.label() == spec.tag() && same_shape
+                    });
+                (!usable).then_some(node)
+            }
+            _ => None,
+        };
+        if let Some(node) = seed {
             update(
                 profile,
-                &path[..depth],
-                Some(read_editor_data(array.value.clone())?),
+                parent_path,
+                Some(read_editor_data(node.profile_source())?),
             );
         }
     }
@@ -189,108 +194,115 @@ fn update_profile(
 
 fn has_children(node: &Node) -> bool {
     match node {
-        Node::Section { children, .. }
-        | Node::OptionalRecord {
-            children: Some(children),
-            ..
-        } => !children.is_empty(),
+        Node::Section { children, .. } => !children.is_empty(),
         Node::Array(array) => !array.children.is_empty(),
-        _ => false,
+        Node::Enum(spec) => spec
+            .payload
+            .as_deref()
+            .is_some_and(|payload| match payload {
+                Node::Enum(_) => true,
+                _ => has_children(payload),
+            }),
+        Node::Scalar(_) => false,
     }
 }
 
 fn append_rows(
     rows: &mut Vec<Row>,
     options: &Options,
-    path: &[PathPart],
+    path: &[PathKey],
     definitions: &NickelValue,
     expanded: &HashSet<Vec<PathKey>>,
 ) {
     for (name, node) in options {
-        append_row(
-            rows,
-            path,
-            PathKey::Field(name.clone()),
-            node,
-            definitions,
-            expanded,
-        );
+        let mut child = path.to_vec();
+        child.push(PathKey::Field(name.clone()));
+        append_row(rows, child, node, definitions, expanded);
+    }
+}
+
+fn append_children(
+    rows: &mut Vec<Row>,
+    path: &[PathKey],
+    node: &Node,
+    definitions: &NickelValue,
+    expanded: &HashSet<Vec<PathKey>>,
+) {
+    match node {
+        Node::Section { children, .. } => append_rows(rows, children, path, definitions, expanded),
+        Node::Array(array) => {
+            for (index, item) in array.children.iter().enumerate() {
+                let mut child = path.to_vec();
+                child.push(PathKey::Index(index));
+                append_row(rows, child, item, definitions, expanded);
+            }
+        }
+        Node::Enum(spec) => {
+            if let Some(payload) = &spec.payload {
+                let mut child = path.to_vec();
+                if matches!(payload.as_ref(), Node::Enum(_)) {
+                    child.push(PathKey::NestedEnum);
+                    append_row(rows, child, payload, definitions, expanded);
+                } else {
+                    child.push(PathKey::Payload);
+                    append_children(rows, &child, payload, definitions, expanded);
+                }
+            }
+        }
+        Node::Scalar(_) => (),
     }
 }
 
 fn append_row(
     rows: &mut Vec<Row>,
-    path: &[PathPart],
-    key: PathKey,
+    path: Vec<PathKey>,
     node: &Arc<Node>,
     definitions: &NickelValue,
     expanded: &HashSet<Vec<PathKey>>,
 ) {
-    let mut child = path.to_vec();
-    child.push(PathPart {
-        key,
-        optional: matches!(
-            node.as_ref(),
-            Node::OptionalRecord { .. } | Node::OptionalScalar { .. }
-        ),
-    });
-    if has_children(node) && expanded.contains(&path_keys(&child).cloned().collect::<Vec<_>>()) {
-        match node.as_ref() {
-            Node::Section { children, .. }
-            | Node::OptionalRecord {
-                children: Some(children),
-                ..
-            } => {
-                append_rows(rows, children, &child, definitions, expanded);
-            }
-            Node::Array(array) => {
-                for (index, item) in array.children.iter().enumerate() {
-                    append_row(
-                        rows,
-                        &child,
-                        PathKey::Index(index),
-                        item,
-                        definitions,
-                        expanded,
-                    );
-                }
-            }
-            _ => (),
-        }
+    if has_children(node) && expanded.contains(&path) {
+        append_children(rows, &path, node, definitions, expanded);
         return;
     }
-
-    let name = path_keys(&child)
-        .map(|key| match key {
-            PathKey::Field(name) if name.chars().any(char::is_control) => format!("{name:?}"),
-            PathKey::Field(name) => ident_quoted(name.as_str()),
-            PathKey::Index(index) => index.to_string(),
-        })
-        .collect::<Vec<_>>()
-        .join(".");
-    let value = match node.as_ref() {
-        Node::Option(spec) => Some(
-            lookup(definitions, &child)
-                .and_then(EditValue::from_nickel)
-                .unwrap_or_else(|| spec.value.clone()),
-        ),
-        Node::OptionalScalar {
-            state: OptionalScalar::Set(value),
-            ..
-        } => Some(
-            lookup(definitions, &child)
-                .and_then(optional_payload)
-                .and_then(EditValue::from_nickel)
-                .unwrap_or_else(|| value.clone()),
-        ),
+    let name = path_name(&path);
+    let scalar = match node.as_ref() {
+        Node::Scalar(spec) => Some((&spec.value, lookup(definitions, &path))),
+        Node::Enum(spec) => match spec.payload.as_deref() {
+            Some(Node::Scalar(scalar)) => {
+                let saved = lookup(definitions, &path)
+                    .and_then(NickelValue::as_enum_variant)
+                    .filter(|variant| variant.tag.label() == spec.tag())
+                    .and_then(|variant| variant.arg.as_ref());
+                Some((&scalar.value, saved))
+            }
+            _ => None,
+        },
         _ => None,
     };
+    let value = scalar.map(|(current, saved)| {
+        saved
+            .and_then(EditValue::from_nickel)
+            .unwrap_or_else(|| current.clone())
+    });
     rows.push(Row {
-        path: child,
+        path,
         node: Arc::clone(node),
         name,
         value,
     });
+}
+
+fn path_name(path: &[PathKey]) -> String {
+    path.iter()
+        .filter_map(|key| match key {
+            PathKey::Field(name) if name.chars().any(char::is_control) => Some(format!("{name:?}")),
+            PathKey::Field(name) => Some(ident_quoted(name.as_str())),
+            PathKey::Index(index) => Some(index.to_string()),
+            PathKey::NestedEnum => Some("value".to_owned()),
+            PathKey::Payload => None,
+        })
+        .collect::<Vec<_>>()
+        .join(".")
 }
 
 fn shorten_end(text: &str, width: usize) -> String {
@@ -357,44 +369,44 @@ fn row_label(row: &Row, width: usize) -> StyledString {
     }
 
     let available = width - name.width;
-    let summary = if let Node::Enum(spec) = row.node.as_ref() {
-        let label = enum_label(&spec.tags[spec.selected]);
-        shorten_end(&format!(": {label}"), available)
-    } else if let Some(value) = &row.value {
-        let separator = if matches!(row.node.as_ref(), Node::OptionalScalar { .. }) {
-            " ?: "
-        } else {
-            ": "
+    let mut prefix = match row.node.as_ref() {
+        Node::Enum(spec) => format!(": {}", enum_label(spec.tag())),
+        Node::Section { .. } => " {}".to_owned(),
+        Node::Array(_) => " []".to_owned(),
+        Node::Scalar(_) => ":".to_owned(),
+    };
+    if let Some(value) = &row.value {
+        prefix.push(' ');
+        let value_width = available.saturating_sub(simple_prefix(&prefix, usize::MAX).width);
+        let value = match value {
+            EditValue::Bool(value) => {
+                shorten_end(if *value { "true" } else { "false" }, value_width)
+            }
+            EditValue::String(value) => string_preview(value, value_width),
+            EditValue::Number(value) => shorten_end(value, value_width),
         };
-        let value_width = available.saturating_sub(separator.len());
         if value_width == 0 {
-            shorten_end(&format!("{separator}…"), available)
+            prefix.push('…');
         } else {
-            let value = match value {
-                EditValue::Bool(value) => {
-                    shorten_end(if *value { "true" } else { "false" }, value_width)
-                }
-                EditValue::String(value) => string_preview(value, value_width),
-                EditValue::Number(value) => shorten_end(value, value_width),
-            };
-            format!("{separator}{value}")
+            prefix.push_str(&value);
         }
     } else {
-        let marker = match row.node.as_ref() {
-            Node::Section { .. } => " {}",
-            Node::Array(_) => " []",
-            Node::OptionalRecord {
-                children: Some(_), ..
-            } => " ? {}",
-            Node::OptionalRecord { .. } | Node::OptionalScalar { .. } => " ?",
-            Node::Option(_) | Node::Enum(_) => unreachable!("scalar row has a value"),
-        };
-        if has_children(&row.node) {
-            shorten_end(&format!("{marker} >"), available)
-        } else {
-            shorten_end(marker, available)
+        if let Node::Enum(spec) = row.node.as_ref() {
+            match spec.payload.as_deref() {
+                Some(Node::Section { .. }) => prefix.push_str(" {}"),
+                Some(Node::Array(_)) => prefix.push_str(" []"),
+                Some(Node::Enum(nested)) => {
+                    prefix.push(' ');
+                    prefix.push_str(&enum_label(nested.tag()));
+                }
+                _ => (),
+            }
         }
-    };
+        if has_children(&row.node) {
+            prefix.push_str(" >");
+        }
+    }
+    let summary = shorten_end(&prefix, available);
     label.append_styled(summary, ColorStyle::front(PaletteColor::Secondary));
     label
 }
@@ -404,38 +416,24 @@ fn selected(siv: &mut Cursive) -> Option<Arc<Row>> {
         .flatten()
 }
 
-fn option_toggle(
-    path: Vec<PathPart>,
-    name: &'static str,
-    checked: bool,
-    replacement: impl Fn() -> Result<NickelValue, String> + Send + Sync + 'static,
-) -> impl View {
-    Checkbox::labelled("Set")
-        .with_checked(checked)
-        .on_change(move |s, _| {
-            match replacement() {
-                Ok(value) => {
-                    if change(s, &path, Some(value)) {
-                        return;
-                    }
-                }
-                Err(error) => show_error(s, error),
-            }
-            s.call_on_name(name, |checkbox: &mut Checkbox| {
-                checkbox.set_checked(checked)
-            });
-        })
-        .with_name(name)
+fn focus_editor(siv: &mut Cursive) {
+    if siv.focus_name("variant").is_err() {
+        let _ = siv.focus_name("value");
+    }
+}
+
+fn resettable(path: &[PathKey]) -> bool {
+    let launch_path = matches!(path, [PathKey::Field(section), PathKey::Field(name)]
+        if section == "meta" && matches!(name.as_str(), "work_dir" | "entry_path"));
+    !launch_path && path.iter().all(|part| matches!(part, PathKey::Field(_)))
 }
 
 fn describe(siv: &mut Cursive, row: Option<&Row>) {
     let mut details = LinearLayout::vertical();
     if let Some(row) = row {
         let description = match row.node.as_ref() {
-            Node::Section { description, .. }
-            | Node::OptionalRecord { description, .. }
-            | Node::OptionalScalar { description, .. } => description,
-            Node::Option(spec) => &spec.description,
+            Node::Section { description, .. } => description,
+            Node::Scalar(spec) => &spec.description,
             Node::Enum(spec) => &spec.description,
             Node::Array(array) => &array.description,
         };
@@ -450,7 +448,7 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                 .fixed_height(1),
         );
         let is_section = matches!(row.node.as_ref(), Node::Section { .. });
-        let item_index = match row.path.last().map(|part| &part.key) {
+        let item_index = match row.path.last() {
             Some(PathKey::Index(index)) => Some(*index),
             _ => None,
         };
@@ -463,61 +461,36 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
             };
             details.add_child(TextView::new(origin).no_wrap());
             let mut actions = LinearLayout::horizontal();
+            let mut array = None;
             match row.node.as_ref() {
-                Node::OptionalRecord { children, .. } => {
-                    let checked = children.is_some();
-                    details.add_child(option_toggle(
-                        row.path.clone(),
-                        "value",
-                        checked,
-                        move || {
-                            Ok(if checked {
-                                NickelValue::enum_tag_posless("None")
-                            } else {
-                                some(NickelValue::empty_record())
-                            })
-                        },
-                    ));
-                }
-                Node::OptionalScalar { state, .. } => match state {
-                    OptionalScalar::Set(_) => {
-                        add_value_editor(
-                            &mut details,
-                            row.value.clone().expect("set scalar row has a value"),
-                        );
-                        actions.add_child(option_toggle(row.path.clone(), "set", true, || {
-                            Ok(NickelValue::enum_tag_posless("None"))
-                        }));
-                    }
-                    OptionalScalar::Unset(initial) => {
-                        details.add_child(DummyView.fixed_height(1));
-                        let initial = initial.clone();
-                        actions.add_child(option_toggle(
-                            row.path.clone(),
-                            "value",
-                            false,
-                            move || initial.clone().and_then(read_editor_data),
-                        ));
-                    }
-                },
-                Node::Option(_) => add_value_editor(
+                Node::Scalar(_) => add_value_editor(
                     &mut details,
                     row.value.clone().expect("scalar row has a value"),
                 ),
                 Node::Enum(spec) => {
-                    details.add_child(enum_picker(spec, row.path.clone()));
+                    let mut controls =
+                        LinearLayout::horizontal().child(enum_picker(spec, row.path.clone()));
+                    if let Some(value) = &row.value {
+                        controls.add_child(DummyView.fixed_width(1));
+                        add_value_editor(&mut controls, value.clone());
+                    }
+                    details.add_child(controls);
+                    if let Some(Node::Array(payload)) = spec.payload.as_deref() {
+                        let mut path = row.path.clone();
+                        path.push(PathKey::Payload);
+                        array = Some((path, payload.children.len()));
+                    }
                 }
-                Node::Array(array) => {
-                    let path = row.path.clone();
-                    let index = array.children.len();
-                    actions.add_child(
-                        Button::new_raw("[Add]", move |s| {
-                            edit_array(s, &path, ArrayEdit::Insert(index));
-                        })
-                        .with_name("value"),
-                    );
-                }
+                Node::Array(spec) => array = Some((row.path.clone(), spec.children.len())),
                 Node::Section { .. } => (),
+            }
+            if let Some((path, index)) = array {
+                actions.add_child(
+                    Button::new_raw("[Add]", move |s| {
+                        edit_array(s, &path, ArrayEdit::Insert(index));
+                    })
+                    .with_name("value"),
+                );
             }
             if let Some(index) = item_index {
                 let parent = &row.path[..row.path.len() - 1];
@@ -538,21 +511,11 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                 actions.add_child(Button::new_raw("[Remove]", move |s| {
                     edit_array(s, &path, ArrayEdit::Remove(index));
                 }));
-            } else {
-                let launch_path = matches!(row.path.as_slice(),
-                    [PathPart { key: PathKey::Field(section), .. }, PathPart { key: PathKey::Field(name), .. }]
-                    if section == "meta" && matches!(name.as_str(), "work_dir" | "entry_path"));
-                if !launch_path
-                    && !row
-                        .path
-                        .iter()
-                        .any(|part| matches!(part.key, PathKey::Index(_)))
-                {
-                    if !actions.is_empty() {
-                        actions.add_child(DummyView.fixed_width(1));
-                    }
-                    actions.add_child(Button::new_raw("[Reset]", reset));
+            } else if resettable(&row.path) {
+                if !actions.is_empty() {
+                    actions.add_child(DummyView.fixed_width(1));
                 }
+                actions.add_child(Button::new_raw("[Reset]", reset));
             }
             if !actions.is_empty() {
                 details.add_child(actions);
@@ -564,22 +527,43 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
     siv.call_on_name("details", |view: &mut LinearLayout| *view = details);
 }
 
-fn enum_picker(spec: &EnumSpec, path: Vec<PathPart>) -> impl View {
+fn enum_picker(spec: &EnumSpec, path: Vec<PathKey>) -> impl View {
     let selected = spec.selected;
-    let current = spec.tags[selected].clone();
+    let initials: Vec<_> = spec
+        .choices
+        .iter()
+        .map(|choice| choice.initial.clone())
+        .collect();
     let mut picker = SelectView::new()
         .popup()
         .decorators("[", " v]")
-        .with_all(spec.tags.iter().map(|tag| (enum_label(tag), tag.clone())))
-        .on_submit(move |s, tag: &str| {
-            if tag != current && !change(s, &path, Some(NickelValue::enum_tag_posless(tag))) {
-                s.call_on_name("value", |picker: &mut SelectView<String>| {
+        .with_all(
+            spec.choices
+                .iter()
+                .enumerate()
+                .map(|(index, choice)| (enum_label(&choice.tag), index)),
+        )
+        .on_submit(move |s, index: &usize| {
+            if *index == selected {
+                return;
+            }
+            let accepted = match initials[*index].clone().and_then(read_editor_data) {
+                Ok(value) => change(s, &path, Some(value)),
+                Err(error) => {
+                    show_error(s, error);
+                    false
+                }
+            };
+            if accepted {
+                let _ = s.focus_name("variant");
+            } else {
+                s.call_on_name("variant", |picker: &mut SelectView<usize>| {
                     let _ = picker.set_selection(selected);
                 });
             }
         });
     let _ = picker.set_selection(selected);
-    LinearLayout::horizontal().child(picker.with_name("value"))
+    picker.with_name("variant")
 }
 
 fn add_value_editor(details: &mut LinearLayout, value: EditValue) {
@@ -622,11 +606,11 @@ fn update_status(siv: &mut Cursive) {
     });
 }
 
-fn refresh(siv: &mut Cursive, selected_path: &[PathPart]) {
+fn refresh(siv: &mut Cursive, selected_path: &[PathKey]) {
     let state = siv.user_data::<Session>().unwrap();
     state
         .expanded
-        .retain(|path| option_at(&state.options, path.iter()).is_some_and(has_children));
+        .retain(|path| option_at(&state.options, path).is_some_and(has_children));
     let mut rows = Vec::new();
     append_rows(
         &mut rows,
@@ -641,7 +625,7 @@ fn refresh(siv: &mut Cursive, selected_path: &[PathPart]) {
         rows.iter().position(|row| {
             row.path
                 .get(..len)
-                .is_some_and(|prefix| path_keys(prefix).eq(path_keys(&selected_path[..len])))
+                .is_some_and(|prefix| prefix == &selected_path[..len])
         })
     });
     siv.call_on_name("options", |view: &mut SelectView<Row>| {
@@ -660,9 +644,9 @@ fn refresh(siv: &mut Cursive, selected_path: &[PathPart]) {
     let _ = siv.focus_name("options");
 }
 
-fn reveal_children(state: &mut Session, path: &[PathPart]) -> bool {
-    if option_at(&state.options, path_keys(path)).is_some_and(has_children) {
-        state.expanded.insert(path_keys(path).cloned().collect());
+fn reveal_children(state: &mut Session, path: &[PathKey]) -> bool {
+    if option_at(&state.options, path).is_some_and(has_children) {
+        state.expanded.insert(path.to_vec());
         true
     } else {
         false
@@ -688,52 +672,55 @@ fn collapse_branch(siv: &mut Cursive) {
         return;
     }
     // Every ancestor of a visible row is currently expanded.
-    let parent_keys: Vec<_> = path_keys(parent).cloned().collect();
+    let parent = parent.strip_suffix(&[PathKey::Payload]).unwrap_or(parent);
     let state = siv.user_data::<Session>().unwrap();
-    state
-        .expanded
-        .retain(|path| !path.starts_with(&parent_keys));
+    state.expanded.retain(|path| !path.starts_with(parent));
     refresh(siv, parent);
 }
 
-fn change(siv: &mut Cursive, path: &[PathPart], value: Option<NickelValue>) -> bool {
+fn change(siv: &mut Cursive, path: &[PathKey], value: Option<NickelValue>) -> bool {
     let state = siv.user_data::<Session>().unwrap();
-    let enabling_record = value.as_ref().and_then(optional_payload).is_some()
-        && matches!(
-            option_at(&state.options, path_keys(path)),
-            Some(Node::OptionalRecord { children: None, .. })
-        );
-    if !set_definition(siv, path, value) {
-        return false;
-    }
-    let expanded = enabling_record && reveal_children(siv.user_data::<Session>().unwrap(), path);
-    refresh(siv, path);
-    if !expanded {
-        let _ = siv.focus_name("value");
-    }
-    true
-}
-
-fn set_definition(siv: &mut Cursive, path: &[PathPart], value: Option<NickelValue>) -> bool {
-    let state = siv.user_data::<Session>().unwrap();
-    let mut candidate = state.definitions.clone();
-    if let Err(error) = update_profile(&mut candidate, &state.options, path, value) {
+    let tag = value
+        .as_ref()
+        .and_then(NickelValue::as_enum_variant)
+        .map(|value| value.tag);
+    let changes_variant = match option_at(&state.options, path) {
+        Some(Node::Enum(spec)) => tag.is_none_or(|tag| tag.label() != spec.tag()),
+        _ => false,
+    };
+    if let Err(error) = set_definition(state, path, value) {
+        let error = if let Some(tag) = tag.filter(|_| changes_variant) {
+            format!(
+                "Cannot select {} for `{}`.\n\n{error}",
+                enum_label(tag.label()),
+                path_name(path)
+            )
+        } else {
+            error
+        };
         show_error(siv, error);
         return false;
     }
-    if candidate != state.definitions {
-        match state.config.evaluate(&candidate.to_string()) {
-            Ok(options) => {
-                state.definitions = candidate;
-                state.options = options;
-            }
-            Err(error) => {
-                show_error(siv, error);
-                return false;
-            }
-        }
+    if changes_variant {
+        state.expanded.retain(|branch| !branch.starts_with(path));
     }
+    refresh(siv, path);
+    focus_editor(siv);
     true
+}
+
+fn set_definition(
+    state: &mut Session,
+    path: &[PathKey],
+    value: Option<NickelValue>,
+) -> Result<(), String> {
+    let mut candidate = state.definitions.clone();
+    update_profile(&mut candidate, &state.options, path, value)?;
+    if candidate != state.definitions {
+        state.options = state.config.evaluate(&candidate.to_string())?;
+        state.definitions = candidate;
+    }
+    Ok(())
 }
 
 enum ArrayEdit {
@@ -741,14 +728,19 @@ enum ArrayEdit {
     Remove(usize),
 }
 
-fn edit_array(siv: &mut Cursive, path: &[PathPart], edit: ArrayEdit) {
+fn edit_array(siv: &mut Cursive, path: &[PathKey], edit: ArrayEdit) {
     let state = siv.user_data::<Session>().unwrap();
-    let Some(Node::Array(array)) = option_at(&state.options, path_keys(path)) else {
+    let Some(node @ Node::Array(array)) = option_at(&state.options, path) else {
         return;
     };
     let items = lookup(&state.definitions, path)
+        .filter(|value| {
+            value.as_array().is_some_and(|items| {
+                items.into_opt().map_or(0, |items| items.array.len()) == array.children.len()
+            })
+        })
         .cloned()
-        .map_or_else(|| read_editor_data(array.value.clone()), Ok);
+        .map_or_else(|| read_editor_data(node.profile_source()), Ok);
     let mut items = match items {
         Ok(items) => array_items(&items),
         Err(error) => {
@@ -756,46 +748,54 @@ fn edit_array(siv: &mut Cursive, path: &[PathPart], edit: ArrayEdit) {
             return;
         }
     };
-    let index = match edit {
+    let (index, tag) = match edit {
         ArrayEdit::Insert(index) => {
-            let item = match read_editor_data(array.element_default.clone()) {
+            let item = match array.element_default.clone().and_then(read_editor_data) {
                 Ok(item) => item,
                 Err(error) => {
                     show_error(siv, error);
                     return;
                 }
             };
+            let tag = item.as_enum_variant().map(|value| value.tag);
             items.insert(index, item);
-            index
+            (index, tag)
         }
         ArrayEdit::Remove(index) => {
             items.remove(index);
-            index
+            (index, None)
         }
     };
-    if !set_definition(siv, path, Some(array_value(items))) {
+    if let Err(error) = set_definition(state, path, Some(array_value(items))) {
+        let error = if let Some(tag) = tag {
+            format!(
+                "Cannot add {} to `{}`.\n\n{error}",
+                enum_label(tag.label()),
+                path_name(path)
+            )
+        } else {
+            error
+        };
+        show_error(siv, error);
         return;
     }
 
-    let state = siv.user_data::<Session>().unwrap();
-    let keys: Vec<_> = path_keys(path).cloned().collect();
+    let visible_path = path.strip_suffix(&[PathKey::Payload]).unwrap_or(path);
     // Array indexes can now refer to other elements.
-    state.expanded.retain(|branch| !branch.starts_with(&keys));
+    state
+        .expanded
+        .retain(|branch| !branch.starts_with(visible_path));
     let mut selection = path.to_vec();
-    if let Some(Node::Array(array)) = option_at(&state.options, keys.iter())
+    if let Some(Node::Array(array)) = option_at(&state.options, path)
         && !array.children.is_empty()
     {
-        selection.push(PathPart {
-            key: PathKey::Index(index.min(array.children.len() - 1)),
-            optional: false,
-        });
-        state.expanded.insert(keys);
+        selection.push(PathKey::Index(index.min(array.children.len() - 1)));
+        state.expanded.insert(visible_path.to_vec());
     }
     refresh(siv, &selection);
 }
 
 fn show_error(siv: &mut Cursive, error: String) {
-    let _ = siv.focus_name("value");
     siv.add_layer(
         Dialog::around(
             TextView::new(error)
@@ -807,7 +807,7 @@ fn show_error(siv: &mut Cursive, error: String) {
     );
 }
 
-fn draft(siv: &mut Cursive) -> Option<(Vec<PathPart>, EditValue)> {
+fn draft(siv: &mut Cursive) -> Option<(Vec<PathKey>, EditValue)> {
     let row = selected(siv)?;
     let current = row.value.as_ref()?;
     let value = if let EditValue::Bool(before) = current {
@@ -825,26 +825,31 @@ fn draft(siv: &mut Cursive) -> Option<(Vec<PathPart>, EditValue)> {
             _ => None,
         }
     };
-    value.map(|value| (row.path.clone(), value))
+    value.map(|value| {
+        let mut path = row.path.clone();
+        if matches!(row.node.as_ref(), Node::Enum(_)) {
+            path.push(PathKey::Payload);
+        }
+        (path, value)
+    })
 }
 
-fn parsed_draft(siv: &mut Cursive) -> Result<Option<(Vec<PathPart>, NickelValue)>, String> {
+fn parsed_draft(siv: &mut Cursive) -> Result<Option<(Vec<PathKey>, NickelValue)>, String> {
     draft(siv)
-        .map(|(path, value)| {
-            let value = value.into_nickel()?;
-            let value = if path.last().is_some_and(|part| part.optional) {
-                some(value)
-            } else {
-                value
-            };
-            Ok((path, value))
-        })
+        .map(|(path, value)| Ok((path, value.into_nickel()?)))
         .transpose()
 }
 
 fn apply(siv: &mut Cursive) -> bool {
     match parsed_draft(siv) {
-        Ok(Some((path, value))) => change(siv, &path, Some(value)),
+        Ok(Some((path, value))) => {
+            if change(siv, &path, Some(value)) {
+                let _ = siv.focus_name("value");
+                true
+            } else {
+                false
+            }
+        }
         Err(error) => {
             show_error(siv, error);
             false
@@ -854,8 +859,8 @@ fn apply(siv: &mut Cursive) -> bool {
 }
 
 fn reset(siv: &mut Cursive) {
-    if let Some(row) =
-        selected(siv).filter(|row| !matches!(row.node.as_ref(), Node::Section { .. }))
+    if let Some(row) = selected(siv)
+        .filter(|row| resettable(&row.path) && !matches!(row.node.as_ref(), Node::Section { .. }))
     {
         change(siv, &row.path, None);
     }
@@ -950,7 +955,7 @@ fn finish_generation(siv: &mut Cursive) {
                     state.options = options;
                 }
                 refresh(siv, &path);
-                let _ = siv.focus_name("value");
+                focus_editor(siv);
             }
             siv.add_layer(Dialog::info(format!("Could not generate: {error}")));
         }
@@ -1003,9 +1008,7 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
         .on_select(|s, row| {
             describe(s, Some(row));
         })
-        .on_submit(|s, _: &Row| {
-            let _ = s.focus_name("value");
-        })
+        .on_submit(|s, _: &Row| focus_editor(s))
         .with_name("options");
     let options = OnLayoutView::new(options, |view, size| {
         for (label, row) in view.get_mut().iter_mut() {
@@ -1112,7 +1115,7 @@ pub(crate) fn run(config: Config, title: &str) -> Result<Vec<PathBuf>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{ArraySpec, OptionSpec};
+    use crate::config::{ArraySpec, ScalarSpec};
 
     #[test]
     fn expanded_rows_replace_their_containers() {
@@ -1120,11 +1123,10 @@ mod tests {
             Arc::new(Node::Array(ArraySpec {
                 description: String::new(),
                 children,
-                value: String::new(),
-                element_default: String::new(),
+                element_default: Ok(String::new()),
             }))
         };
-        let goal = Arc::new(Node::Option(OptionSpec {
+        let goal = Arc::new(Node::Scalar(ScalarSpec {
             description: String::new(),
             value: EditValue::String("gzip_src".into()),
         }));
@@ -1165,7 +1167,7 @@ mod tests {
         let value = EditValue::String("ab\"界def".into());
         let row = Row {
             path: Vec::new(),
-            node: Arc::new(Node::Option(OptionSpec {
+            node: Arc::new(Node::Scalar(ScalarSpec {
                 description: String::new(),
                 value: value.clone(),
             })),
@@ -1182,36 +1184,64 @@ mod tests {
     }
 
     #[test]
-    fn editing_and_resetting_a_child_preserves_the_optional_record() {
-        let mut definitions = NickelValue::empty_record();
+    fn editing_inherited_enum_fields_preserves_siblings_and_reset_restores_the_enum() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("project.ncl");
+        std::fs::write(
+            &entry,
+            r#"
+            {
+              evaluate = fun definitions => {
+                config = {
+                  progress
+                    | [| 'Auto, 'Fixed {
+                      rows | Number | default = 5,
+                      label | String | default = "",
+                      generated | String | not_exported | default = "internal",
+                    } |]
+                    | default = 'Fixed { rows = 12 },
+                } & definitions,
+                outputs = [],
+              },
+            }
+        "#,
+        )
+        .unwrap();
+        let config = Config::new(&entry, None).unwrap();
+        let mut profile = config.load().unwrap();
+        let baseline = profile.clone();
+        let options = config.evaluate(&profile.to_string()).unwrap();
         let path = [
-            PathPart {
-                key: PathKey::Field("proxy".into()),
-                optional: true,
-            },
-            PathPart {
-                key: PathKey::Field("port".into()),
-                optional: false,
-            },
+            PathKey::Field("progress".into()),
+            PathKey::Payload,
+            PathKey::Field("label".into()),
         ];
+        let label = NickelValue::string_posless("jobs");
+        assert!(!resettable(&path));
+        assert!(resettable(&path[..1]));
+        update_profile(&mut profile, &options, &path, Some(label.clone())).unwrap();
+        assert_eq!(lookup(&profile, &path), Some(&label));
+        let expected = read_editor_data(r#"'Fixed { rows = 12, label = "jobs" }"#.into()).unwrap();
+        assert_eq!(lookup(&profile, &path[..1]), Some(&expected));
 
-        let port = NickelValue::number_posless(3128);
-        update(&mut definitions, &path, Some(port.clone()));
-        assert_eq!(lookup(&definitions, &path), Some(&port));
-        update(&mut definitions, &path, None);
-        assert_eq!(lookup(&definitions, &path), None);
-        assert_eq!(
-            lookup(&definitions, &path[..1]),
-            Some(&some(NickelValue::empty_record()))
+        config
+            .save_and_generate(&profile.to_string(), true)
+            .unwrap();
+        let mut profile = config.load().unwrap();
+        let options = config.evaluate(&profile.to_string()).unwrap();
+        update_profile(&mut profile, &options, &path[..1], None).unwrap();
+        assert_eq!(profile, baseline);
+        let options = config.evaluate(&profile.to_string()).unwrap();
+        assert!(
+            matches!(option_at(&options, &path), Some(Node::Scalar(spec))
+            if spec.value == EditValue::String(String::new()))
         );
-        update(&mut definitions, &path[..1], None);
-        assert_eq!(definitions, NickelValue::empty_record());
     }
 
     #[test]
     fn editing_an_inherited_array_item_preserves_siblings() {
         let children = ["first", "second"].map(|value| {
-            Arc::new(Node::Option(OptionSpec {
+            Arc::new(Node::Scalar(ScalarSpec {
                 description: String::new(),
                 value: EditValue::String(value.into()),
             }))
@@ -1219,21 +1249,11 @@ mod tests {
         let values = Arc::new(Node::Array(ArraySpec {
             description: String::new(),
             children: children.into(),
-            value: r#"["first", "second"]"#.into(),
-            element_default: r#""""#.into(),
+            element_default: Ok(r#""""#.into()),
         }));
         let options = Options::from([("names".to_owned(), values)]);
         let mut profile = NickelValue::empty_record();
-        let path = [
-            PathPart {
-                key: PathKey::Field("names".into()),
-                optional: false,
-            },
-            PathPart {
-                key: PathKey::Index(1),
-                optional: false,
-            },
-        ];
+        let path = [PathKey::Field("names".into()), PathKey::Index(1)];
         update_profile(
             &mut profile,
             &options,
