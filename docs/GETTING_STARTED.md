@@ -28,7 +28,7 @@ Create `bobr.ncl` next to it:
 }
 ```
 
-The default goal is `world`, which builds all shipped images and host bundles.
+The default goals build the GNOME QEMU image, initrd, and kernel.
 For a quick first run, open `bobr-config ./bobr.ncl` and set `bobr.build.goals`
 to `["gzip_src"]` to fetch one source archive. Press **F2** to save and generate
 and **F10** to exit. You can also generate from the saved profile on the
@@ -50,11 +50,12 @@ Enter the values below in the editor or add the fields to the record in
 
 ## Build and boot a QEMU system
 
-Select the boot artifacts and read prebuilt objects from the public repository:
+Select the console image and read prebuilt objects from the public repository:
 
 ```nickel
 {
   bobr.build.goals = ["qemu_image", "initrd", "linux_bzimage"],
+  bobr.qemu = 'plain,
   bobr.repositories.use = [{ name = "public" }],
 }
 ```
@@ -77,7 +78,8 @@ for `/home`. Changes elsewhere are discarded on reboot.
 
 ## Build and boot a graphical system
 
-Select the GNOME image for both the build and the runner:
+GNOME is the default for both the build and the runner. To select it
+explicitly, use these values.
 
 ```nickel
 {
