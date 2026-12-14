@@ -119,12 +119,13 @@ Local paths are relative to the store root unless absolute. The default
 to copy content into separate inodes. The request names local providers as
 `local:<absolute path>`.
 
-The recipe configuration registers `public` and `potato` through the modules
-in `config/remotes/`. To register another remote, call the function exported
-by `config/remotes/remote.ncl` and include the resulting module. A remote
-module can read its public keys and optional CA bundle alongside the module
-with `import "file.pem" as 'Text` and pass the text as `trusted_keys_pem` and
-`ca_bundle_pem`. Bobr stores repository metadata in `repository-cache/`.
+`config/public.ncl` and `config/potato.ncl` register the built-in remotes
+using records from `config/remotes/`. That directory also contains the
+`Remote` contract in `remote.ncl`. To register another remote, pass its
+record to `register_remote` from `config/repositories.ncl` and include the
+resulting module. Use `import "file.pem" as 'Text` to read public keys and
+an optional CA bundle for `trusted_keys_pem` and `ca_bundle_pem`.
+Bobr stores repository metadata in `repository-cache/`.
 See [Request](./REQUEST.md#secondary-providers) for the normalized wire format.
 
 ## Local sources
