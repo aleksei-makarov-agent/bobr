@@ -40,6 +40,7 @@ pub(crate) struct EnumSpec {
     pub(crate) payload: Option<Arc<Node>>,
 }
 
+#[derive(Clone)]
 pub(crate) struct EnumChoice {
     pub(crate) tag: String,
     pub(crate) initial: Result<String, String>,
@@ -54,7 +55,12 @@ impl EnumSpec {
 pub(crate) struct ArraySpec {
     pub(crate) description: String,
     pub(crate) children: Vec<Arc<Node>>,
-    pub(crate) element_default: Result<String, String>,
+    pub(crate) element: ArrayElement,
+}
+
+pub(crate) enum ArrayElement {
+    Value(String),
+    Enum(Vec<EnumChoice>),
 }
 
 pub(crate) struct ScalarSpec {
@@ -414,20 +420,7 @@ fn read_node(
                 .map(Arc::new)
             })
             .transpose()?;
-        let choices = variants
-            .into_iter()
-            .map(|variant| {
-                let tag = variant.id.label();
-                let initial = enum_seed(program, &variant, &mut Vec::new())
-                    .and_then(|seed| checked_enum_seed(program, contracts, seed))
-                    .map(|value| value.to_string())
-                    .map_err(|error| format!("Cannot select '{tag}' for `{path}`.\n\n{error}"));
-                EnumChoice {
-                    tag: tag.to_owned(),
-                    initial,
-                }
-            })
-            .collect();
+        let choices = read_enum_choices(program, contracts, variants);
         Ok(Node::Enum(EnumSpec {
             description: description.to_owned(),
             choices,
@@ -446,18 +439,15 @@ fn read_node(
             .collect::<Vec<_>>();
         let item_types = editor_types(program, item_contracts, &item_hints)?;
         let item_path = format!("{path}[]");
-        let element_default = if let Some(variants) = enum_variants(&item_types) {
-            let first = variants
-                .first()
-                .ok_or_else(|| format!("No choices for `{item_path}`"))?;
-            enum_seed(program, first, &mut Vec::new())
-                .and_then(|seed| checked_enum_seed(program, item_contracts, seed))
-                .map(|value| value.to_string())
-                .map_err(|error| {
-                    format!("Cannot add '{}' to `{path}`.\n\n{error}", first.id.label())
-                })
+        let element = if let Some(variants) = enum_variants(&item_types) {
+            if variants.is_empty() {
+                return Err(format!("No choices for `{item_path}`"));
+            }
+            ArrayElement::Enum(read_enum_choices(program, item_contracts, variants))
         } else {
-            Ok(array_element_default(program, item_contracts, &item_types, path)?.to_string())
+            ArrayElement::Value(
+                array_element_default(program, item_contracts, &item_types, path)?.to_string(),
+            )
         };
         let mut children = Vec::new();
         if let Some(array) = array {
@@ -470,7 +460,7 @@ fn read_node(
         Ok(Node::Array(ArraySpec {
             description: description.to_owned(),
             children,
-            element_default,
+            element,
         }))
     } else if value.as_record().is_some() {
         let types = editor_types(program, contracts, inherited)?;
@@ -638,6 +628,22 @@ fn enum_variants(types: &[TypeHint]) -> Option<Vec<Variant>> {
         }
     }
     choices
+}
+
+fn read_enum_choices(
+    program: &mut Program<CacheImpl>,
+    contracts: &[RuntimeContract],
+    variants: Vec<Variant>,
+) -> Vec<EnumChoice> {
+    variants
+        .into_iter()
+        .map(|variant| EnumChoice {
+            tag: variant.id.label().to_owned(),
+            initial: enum_seed(program, &variant, &mut Vec::new())
+                .and_then(|seed| checked_enum_seed(program, contracts, seed))
+                .map(|value| value.to_string()),
+        })
+        .collect()
 }
 
 fn enum_seed(
@@ -1070,7 +1076,7 @@ mod tests {
         let Node::Array(peers) = settings["peers"].as_ref() else {
             panic!("peers should be an array");
         };
-        assert_eq!(peers.element_default.as_deref().unwrap(), "{}");
+        assert!(matches!(&peers.element, ArrayElement::Value(initial) if initial == "{}"));
         let Node::Section { children: peer, .. } = peers.children[0].as_ref() else {
             panic!("peer should be a record");
         };
@@ -1080,23 +1086,29 @@ mod tests {
         ));
         assert!(matches!(
             peer["ports"].as_ref(),
-            Node::Array(ports) if ports.element_default.as_deref() == Ok("0") && ports.children.len() == 1
+            Node::Array(ports) if matches!(&ports.element, ArrayElement::Value(initial) if initial == "0")
+                && ports.children.len() == 1
         ));
         let Node::Array(matrix) = settings["matrix"].as_ref() else {
             panic!("matrix should be an array");
         };
+        let ArrayElement::Value(initial) = &matrix.element else {
+            panic!("expected an array item initializer");
+        };
         assert_eq!(
-            read_editor_data(matrix.element_default.clone().unwrap()).unwrap(),
+            read_editor_data(initial.clone()).unwrap(),
             NickelValue::array_posless(Default::default(), Vec::new()),
         );
         assert!(matches!(
             matrix.children[0].as_ref(),
-            Node::Array(row) if row.element_default.as_deref() == Ok("0") && row.children.is_empty()
+            Node::Array(row) if matches!(&row.element, ArrayElement::Value(initial) if initial == "0")
+                && row.children.is_empty()
         ));
         let Node::Array(peers) = settings["optional_peers"].as_ref() else {
             panic!("optional peers should be an array");
         };
-        assert_eq!(peers.element_default.as_deref().unwrap(), "'None");
+        assert!(matches!(&peers.element, ArrayElement::Enum(choices)
+            if choices[0].initial.as_deref() == Ok("'None") && choices[1].tag == "Some"));
         assert!(matches!(
             peers.children[0].as_ref(),
             Node::Enum(spec) if spec.tag() == "None" && spec.payload.is_none()
@@ -1233,6 +1245,7 @@ mod tests {
                         | default = 'Disabled,
                       policies | Array [| 'Fixed { rows | Number | default = 5 }, 'Auto |] | default = [],
                       ports | Array [| 'Explicit Port, 'Auto |] | default = [],
+                      tags | Array [| 'Red, 'Blue |] | default = [],
                     } & definitions,
                     outputs = [],
                   },
@@ -1257,8 +1270,7 @@ mod tests {
         }
         assert!(matches!(
             options["invalid"].as_ref(),
-            Node::Enum(spec) if spec.choices[1].initial.as_ref().is_err_and(|error|
-                error.contains("Cannot select 'Some' for `invalid`"))
+            Node::Enum(spec) if spec.choices[1].initial.is_err()
         ));
         assert!(matches!(
             options["inherited_port"].as_ref(),
@@ -1278,8 +1290,17 @@ mod tests {
             panic!("expected an array")
         };
         assert!(matches!(options["ports"].as_ref(), Node::Array(ports)
-            if ports.element_default.as_ref().is_err_and(|error| error.contains("Cannot add 'Explicit' to `ports`"))));
-        let initial = policies.element_default.as_ref().unwrap();
+            if matches!(&ports.element, ArrayElement::Enum(choices)
+                if choices[0].tag == "Explicit" && choices[0].initial.is_err()
+                    && choices[1].initial.as_deref() == Ok("'Auto"))));
+        assert!(matches!(options["tags"].as_ref(), Node::Array(tags)
+            if matches!(&tags.element, ArrayElement::Enum(choices)
+                if choices[0].initial.as_deref() == Ok("'Red")
+                    && choices[1].initial.as_deref() == Ok("'Blue"))));
+        let ArrayElement::Enum(choices) = &policies.element else {
+            panic!("expected enum choices");
+        };
+        let initial = choices[0].initial.as_ref().unwrap();
         let options = config
             .evaluate(&format!(
                 "{{ policies = [{initial}], mode = 'Nested 'Local }}"
@@ -1308,7 +1329,8 @@ mod tests {
         assert!(
             matches!(options["mode"].as_ref(), Node::Enum(spec) if matches!(spec.payload.as_deref(),
             Some(Node::Array(array)) if array.children.len() == 2 &&
-                array.element_default.as_deref() == Ok("'None")))
+                matches!(&array.element, ArrayElement::Enum(choices)
+                    if choices[0].initial.as_deref() == Ok("'None") && choices[1].tag == "Some")))
         );
     }
 
@@ -1344,9 +1366,8 @@ mod tests {
             panic!("OpenSSH firewall setting should be editable");
         };
         assert_eq!(open_firewall.value, EditValue::Bool(true));
-        assert!(
-            matches!(fields["ports"].as_ref(), Node::Array(ports) if ports.element_default.as_deref() == Ok("{}"))
-        );
+        assert!(matches!(fields["ports"].as_ref(), Node::Array(ports)
+                if matches!(&ports.element, ArrayElement::Value(initial) if initial == "{}")));
 
         configuration
             .save_and_generate(&definitions.to_string(), true)

@@ -69,13 +69,12 @@ Output = { path, format, content, executable? }
   the list using **Tab**, and expand record, array, and nested enumeration
   arguments from the tree.
 - Arrays have numbered children. **Add** appends an item, and **Add after**
-  and **Remove** act on the selected item. The profile stores the entire
+  and **Remove** act on the selected item. When adding an enumeration item,
+  choose its variant before it is inserted. The profile stores the entire
   array. **Reset** on the outer array removes its override.
 - New array items and newly selected arguments start with `""`, `0`, `false`,
-  `[]`, or `{}` according to their contract. **Add** in an array of
-  enumerations starts with the first declared choice. Nickel fills record
-  defaults. A custom argument contract can supply an initial value by replacing
-  `null`.
+  `[]`, or `{}` according to their contract. Nickel fills record defaults.
+  A custom argument contract can supply an initial value by replacing `null`.
   See [`examples/modules/system.ncl`](examples/modules/system.ncl) for examples.
 - The profile stores enumeration values in Nickel syntax. The first edit to an
   inherited argument preserves its current editable fields. Choosing another

@@ -2,7 +2,8 @@ mod terminal;
 
 use crate::GENERATING;
 use crate::config::{
-    Config, EditValue, EnumSpec, Node, Options, read_editor_data, record_field, set_record_field,
+    ArrayElement, Config, EditValue, EnumChoice, EnumSpec, Node, Options, read_editor_data,
+    record_field, set_record_field,
 };
 use cursive::align::HAlign;
 use cursive::event::{Event, EventResult, EventTrigger, Key};
@@ -487,7 +488,7 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
             if let Some((path, index)) = array {
                 actions.add_child(
                     Button::new_raw("[Add]", move |s| {
-                        edit_array(s, &path, ArrayEdit::Insert(index));
+                        add_array_item(s, &path, index);
                     })
                     .with_name("value"),
                 );
@@ -496,7 +497,7 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
                 let parent = &row.path[..row.path.len() - 1];
                 let path = parent.to_vec();
                 let insert = Button::new_raw("[Add after]", move |s| {
-                    edit_array(s, &path, ArrayEdit::Insert(index + 1));
+                    add_array_item(s, &path, index + 1);
                 });
                 if is_section {
                     actions.add_child(insert.with_name("value"));
@@ -527,30 +528,37 @@ fn describe(siv: &mut Cursive, row: Option<&Row>) {
     siv.call_on_name("details", |view: &mut LinearLayout| *view = details);
 }
 
+fn enum_choices(choices: &[EnumChoice]) -> SelectView<usize> {
+    SelectView::new().with_all(
+        choices
+            .iter()
+            .enumerate()
+            .map(|(index, choice)| (enum_label(&choice.tag), index)),
+    )
+}
+
 fn enum_picker(spec: &EnumSpec, path: Vec<PathKey>) -> impl View {
     let selected = spec.selected;
-    let initials: Vec<_> = spec
-        .choices
-        .iter()
-        .map(|choice| choice.initial.clone())
-        .collect();
-    let mut picker = SelectView::new()
+    let choices = spec.choices.clone();
+    let mut picker = enum_choices(&choices)
         .popup()
         .decorators("[", " v]")
-        .with_all(
-            spec.choices
-                .iter()
-                .enumerate()
-                .map(|(index, choice)| (enum_label(&choice.tag), index)),
-        )
         .on_submit(move |s, index: &usize| {
             if *index == selected {
                 return;
             }
-            let accepted = match initials[*index].clone().and_then(read_editor_data) {
+            let choice = &choices[*index];
+            let accepted = match choice.initial.clone().and_then(read_editor_data) {
                 Ok(value) => change(s, &path, Some(value)),
                 Err(error) => {
-                    show_error(s, error);
+                    show_error(
+                        s,
+                        format!(
+                            "Cannot select {} for `{}`.\n\n{error}",
+                            enum_label(&choice.tag),
+                            path_name(&path),
+                        ),
+                    );
                     false
                 }
             };
@@ -724,8 +732,58 @@ fn set_definition(
 }
 
 enum ArrayEdit {
-    Insert(usize),
+    Insert { index: usize, item: NickelValue },
     Remove(usize),
+}
+
+fn add_array_item(siv: &mut Cursive, path: &[PathKey], index: usize) {
+    let state = siv.user_data::<Session>().unwrap();
+    let Some(Node::Array(array)) = option_at(&state.options, path) else {
+        return;
+    };
+    match &array.element {
+        ArrayElement::Value(source) => {
+            let value = read_editor_data(source.clone());
+            insert_array_item(siv, path, index, value);
+        }
+        ArrayElement::Enum(choices) => {
+            let choices = choices.clone();
+            let path = path.to_vec();
+            let picker = enum_choices(&choices).on_submit(move |s, selected: &usize| {
+                let choice = &choices[*selected];
+                let value = choice
+                    .initial
+                    .clone()
+                    .and_then(read_editor_data)
+                    .map_err(|error| {
+                        format!(
+                            "Cannot add {} to `{}`.\n\n{error}",
+                            enum_label(&choice.tag),
+                            path_name(&path),
+                        )
+                    });
+                s.pop_layer();
+                insert_array_item(s, &path, index, value);
+            });
+            siv.add_layer(
+                Dialog::around(picker.scrollable())
+                    .title("Select variant")
+                    .dismiss_button("Cancel"),
+            );
+        }
+    }
+}
+
+fn insert_array_item(
+    siv: &mut Cursive,
+    path: &[PathKey],
+    index: usize,
+    value: Result<NickelValue, String>,
+) {
+    match value {
+        Ok(item) => edit_array(siv, path, ArrayEdit::Insert { index, item }),
+        Err(error) => show_error(siv, error),
+    }
 }
 
 fn edit_array(siv: &mut Cursive, path: &[PathKey], edit: ArrayEdit) {
@@ -749,14 +807,7 @@ fn edit_array(siv: &mut Cursive, path: &[PathKey], edit: ArrayEdit) {
         }
     };
     let (index, tag) = match edit {
-        ArrayEdit::Insert(index) => {
-            let item = match array.element_default.clone().and_then(read_editor_data) {
-                Ok(item) => item,
-                Err(error) => {
-                    show_error(siv, error);
-                    return;
-                }
-            };
+        ArrayEdit::Insert { index, item } => {
             let tag = item.as_enum_variant().map(|value| value.tag);
             items.insert(index, item);
             (index, tag)
@@ -1123,7 +1174,7 @@ mod tests {
             Arc::new(Node::Array(ArraySpec {
                 description: String::new(),
                 children,
-                element_default: Ok(String::new()),
+                element: ArrayElement::Value(String::new()),
             }))
         };
         let goal = Arc::new(Node::Scalar(ScalarSpec {
@@ -1249,7 +1300,7 @@ mod tests {
         let values = Arc::new(Node::Array(ArraySpec {
             description: String::new(),
             children: children.into(),
-            element_default: Ok(r#""""#.into()),
+            element: ArrayElement::Value(r#""""#.into()),
         }));
         let options = Options::from([("names".to_owned(), values)]);
         let mut profile = NickelValue::empty_record();

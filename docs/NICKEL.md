@@ -95,41 +95,36 @@ list of unique host names and positive limits.
 
 ## Secondary providers
 
-`bobr.repositories.use` selects providers and their capabilities in lookup
-order. The default list contains one `public` entry with both `mappings` and
-`content` enabled. **Add** starts with the same values. Set the list to `[]`
-to disable secondary providers.
-
-Declare named local stores under `bobr.repositories.local`. The
-recipe configuration registers `public` and `potato` through the modules
-in `config/remotes/`. To register another remote, call the function exported
-by `config/remotes/remote.ncl` and include the resulting module. Use distinct
-names for local and remote definitions. A remote module can read its public
-keys and optional CA bundle alongside the module with `import "file.pem" as 'Text`
-and pass the text as `trusted_keys_pem` and `ca_bundle_pem`.
+`bobr.repositories` lists `'Local` and `'Remote` providers in lookup order.
+The default list contains one `'Remote` entry named `public` with both
+`mappings` and `content` enabled. **Add** asks which variant to insert.
+Set the list to `[]` to disable secondary providers.
 
 ```nickel
 {
-  bobr.repositories = {
-    local = [{
-      name = "previous",
-      store = "../bobr-store.previous",
-    }],
-    use = [
-      { name = "previous" },
-      { name = "public", mappings = false },
-    ],
-  },
+  bobr.repositories = [
+    'Local { store = "../bobr-store.previous" },
+    'Remote { name = "public", mappings = false },
+  ],
 }
 ```
 
-`mappings` enables authoritative `BuildKey` and `ReuseKey` lookup. `content`
-enables acquisition by an already-known hash. Enable either capability or
-both. Each provider can appear once per capability. Local content providers use
-`hardlink` by default and require a shared filesystem. Set `transfer = "copy"`
-to use separate inodes.
-Relative paths start at the store root. Bobr uses `repository-cache/` in the
-store for repository metadata.
+Both variants enable `mappings` and `content` by default. `mappings` looks up
+`BuildKey` and `ReuseKey` mappings. `content` acquires objects by a known
+hash. Enable either capability or both. Each provider can appear once per
+capability.
+
+Local paths are relative to the store root unless absolute. The default
+`transfer = "hardlink"` requires a shared filesystem. Use `transfer = "copy"`
+to copy content into separate inodes. The request names local providers as
+`local:<absolute path>`.
+
+The recipe configuration registers `public` and `potato` through the modules
+in `config/remotes/`. To register another remote, call the function exported
+by `config/remotes/remote.ncl` and include the resulting module. A remote
+module can read its public keys and optional CA bundle alongside the module
+with `import "file.pem" as 'Text` and pass the text as `trusted_keys_pem` and
+`ca_bundle_pem`. Bobr stores repository metadata in `repository-cache/`.
 See [Request](./REQUEST.md#secondary-providers) for the normalized wire format.
 
 ## Local sources
