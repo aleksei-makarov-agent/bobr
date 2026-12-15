@@ -9,8 +9,6 @@ let modules = [
 in
 let merged = std.array.fold_left (fun acc module => acc & module) {} modules in
 
-{
-  evaluate = fun definitions =>
-    let result | Module = merged & { config = definitions } in
-    result.config,
-}
+fun definitions =>
+  let result | Module = merged & { config = definitions } in
+  result.config

@@ -47,15 +47,13 @@ fun pkgs =>
 
 ## Configuration entry
 
-The store's `bobr.ncl` exports `evaluate` for `bobr-config`. Apply
-`bobr-recipes/config.ncl` to an options record to obtain that function:
+The store's `bobr.ncl` evaluates to a function. Apply
+`bobr-recipes/config.ncl` to an options record to obtain that function.
 
 ```nickel
-{
-  evaluate = (import "bobr-recipes/config.ncl") {
-    overlays = [import "./overlay.ncl"],
-    modules = [import "./settings.ncl"],
-  },
+(import "bobr-recipes/config.ncl") {
+  overlays = [import "./overlay.ncl"],
+  modules = [import "./settings.ncl"],
 }
 ```
 
@@ -71,7 +69,7 @@ let Module = import "bobr-recipes/config/lib/module.ncl" in
 } | Module
 ```
 
-`evaluate` receives the record from `bobr.values.ncl` and returns the merged
+The function receives the record from `bobr.values.ncl` and returns the merged
 configuration. The `meta` section holds the launch paths and file descriptors
 in `meta.outputs`. Build, repository, and QEMU settings live under `bobr`.
 The configuration generates `request.json` from the ordered package-set

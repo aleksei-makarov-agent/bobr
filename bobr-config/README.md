@@ -47,12 +47,12 @@ ones as `null`.
 
 ## Nickel interface
 
-The entry file exports `evaluate`. Both `bobr-config` and `bobr-config.sh`
+The entry file evaluates to a function. Both `bobr-config` and `bobr-config.sh`
 apply the [`Entry` contract](lib/entry.ncl) automatically. Projects can
 implement this interface without importing the module library.
 
 ```text
-evaluate : Definitions -> Config
+Entry = Definitions -> Config
 
 Config.meta.outputs = { _ : Output }
 Output = { path, format: Format, content, executable? }

@@ -114,7 +114,7 @@ try:
     let runtime = import {literal(str(directory / "runtime.ncl"))} in
     let {{ Entry, .. }} = import {literal(str(directory / "lib/entry.ncl"))} in
     let entry | Entry = import {literal(entry)} in
-    runtime.plan (entry.evaluate {profile_import})
+    runtime.plan (entry {profile_import})
     """))
     files = {}
     for output in outputs:

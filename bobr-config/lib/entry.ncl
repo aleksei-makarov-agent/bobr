@@ -29,6 +29,6 @@ in
 let Definitions = { meta | Paths, .. } in
 let Config = { meta | Meta, .. } in
 {
-  Entry = { evaluate | Definitions -> Config, .. },
+  Entry = Definitions -> Config,
   include Meta,
 }

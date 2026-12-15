@@ -1241,17 +1241,15 @@ mod tests {
         std::fs::write(
             &entry,
             r#"
-            {
-              evaluate = fun definitions => {
-                progress
-                  | [| 'Auto, 'Fixed {
-                    rows | Number | default = 5,
-                    label | String | default = "",
-                    generated | String | not_exported | default = "internal",
-                  } |]
-                  | default = 'Fixed { rows = 12 },
-              } & definitions,
-            }
+            fun definitions => {
+              progress
+                | [| 'Auto, 'Fixed {
+                  rows | Number | default = 5,
+                  label | String | default = "",
+                  generated | String | not_exported | default = "internal",
+                } |]
+                | default = 'Fixed { rows = 12 },
+            } & definitions
         "#,
         )
         .unwrap();

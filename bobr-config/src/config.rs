@@ -197,7 +197,7 @@ impl Config {
         let source = format!(
             "let runtime = ({RUNTIME}) in
              let entry | ({ENTRY_CONTRACTS}).Entry = import {entry} in
-             let result = entry.evaluate ({profile})
+             let result = entry ({profile})
              in {expression}",
             entry = nickel_path(&self.entry)?,
         );
@@ -906,16 +906,14 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
-    fn entry_contract_checks_both_sides_of_evaluate() {
+    fn entry_contract_checks_the_argument_and_result() {
         let directory = tempfile::tempdir().unwrap();
         let entry = directory.path().join("project.ncl");
         fs::write(
             &entry,
-            r#"{
-              evaluate = fun definitions => {
-                label = definitions.meta.work_dir,
-                meta = { work_dir = "/tmp", entry_path = "/tmp/project.ncl" },
-              },
+            r#"fun definitions => {
+              label = definitions.meta.work_dir,
+              meta = { work_dir = "/tmp", entry_path = "/tmp/project.ncl" },
             }"#,
         )
         .unwrap();
@@ -928,9 +926,9 @@ mod tests {
 
         fs::write(
             &entry,
-            r#"{ evaluate = fun _ => {
+            r#"fun _ => {
               meta = { work_dir = "/tmp", entry_path = "relative" },
-            } }"#,
+            }"#,
         )
         .unwrap();
         let error = config.generate_saved().unwrap_err();
@@ -944,25 +942,23 @@ mod tests {
         fs::write(
             &entry,
             r##"
-            {
-              evaluate = fun definitions => definitions & {
-                meta.outputs | not_exported = {
-                  script = {
-                    path = "%{definitions.meta.work_dir}/script.sh",
-                    format = 'Text,
-                    content = "#!/bin/sh\nexit 0\n",
-                    executable = true,
-                  },
-                  request = {
-                    path = "%{definitions.meta.work_dir}/request.json",
-                    format = 'Json,
-                    content = {},
-                  },
-                  settings = {
-                    path = "%{definitions.meta.work_dir}/settings.toml",
-                    format = 'Toml,
-                    content = { enabled = true },
-                  },
+            fun definitions => definitions & {
+              meta.outputs | not_exported = {
+                script = {
+                  path = "%{definitions.meta.work_dir}/script.sh",
+                  format = 'Text,
+                  content = "#!/bin/sh\nexit 0\n",
+                  executable = true,
+                },
+                request = {
+                  path = "%{definitions.meta.work_dir}/request.json",
+                  format = 'Json,
+                  content = {},
+                },
+                settings = {
+                  path = "%{definitions.meta.work_dir}/settings.toml",
+                  format = 'Toml,
+                  content = { enabled = true },
                 },
               },
             }
@@ -1076,17 +1072,15 @@ mod tests {
               internal | not_exported,
               generated | Number,
             } in
-            {
-              evaluate = fun definitions => ({
-                internal = std.fail_with "hidden configuration was evaluated",
-                generated | force = std.fail_with "derived output was evaluated",
-                meta.outputs.lazy = {
-                  path = "%{definitions.meta.work_dir}/lazy.txt",
-                  format = 'Text,
-                  content = std.fail_with "output content was evaluated",
-                },
-              } & definitions) | Schema,
-            }
+            fun definitions => ({
+              internal = std.fail_with "hidden configuration was evaluated",
+              generated | force = std.fail_with "derived output was evaluated",
+              meta.outputs.lazy = {
+                path = "%{definitions.meta.work_dir}/lazy.txt",
+                format = 'Text,
+                content = std.fail_with "output content was evaluated",
+              },
+            } & definitions) | Schema
         "#,
         )
         .unwrap();
@@ -1177,10 +1171,8 @@ mod tests {
         let config = Config::new(&entry, None).unwrap();
         fs::write(
             &entry,
-            r#"{
-              evaluate = fun definitions => definitions & {
-                settings.files | { _ : Dyn } = {},
-              },
+            r#"fun definitions => definitions & {
+              settings.files | { _ : Dyn } = {},
             }"#,
         )
         .unwrap();
@@ -1193,10 +1185,8 @@ mod tests {
             &entry,
             r#"
             let Positive = std.contract.from_predicate (fun value => value > 0) in
-            {
-              evaluate = fun definitions => definitions & {
-                ports | Array { port | Positive | default = 0 } = [],
-              },
+            fun definitions => definitions & {
+              ports | Array { port | Positive | default = 0 } = [],
             }"#,
         )
         .unwrap();
@@ -1285,22 +1275,20 @@ mod tests {
                 let Port = std.contract.from_predicate (fun n =>
                   std.is_number n && std.number.is_integer n && n >= 1 && n <= 65535
                 ) in
-                {
-                  evaluate = fun definitions => {
-                    name | Option String | default = 'None,
-                    count | Option Number | default = 'None,
-                    flag | Option Bool | default = 'None,
-                    port | Option (WithDefault Port 443) | default = 'None,
-                    invalid | Option (WithDefault Port 0) | default = 'None,
-                    name_server | Option (WithDefault String "dns.local") | default = 'None,
-                    inherited_port | Option Port | default = 'Some 8443,
-                    mode | [| 'Disabled, 'Count Number, 'Nested [| 'Local, 'Remote Port |], 'Groups (Array (Option Number)) |]
-                      | default = 'Disabled,
-                    policies | Array [| 'Fixed { rows | Number | default = 5 }, 'Auto |] | default = [],
-                    ports | Array [| 'Explicit Port, 'Auto |] | default = [],
-                    tags | Array [| 'Red, 'Blue |] | default = [],
-                  } & definitions,
-                }
+                fun definitions => {
+                  name | Option String | default = 'None,
+                  count | Option Number | default = 'None,
+                  flag | Option Bool | default = 'None,
+                  port | Option (WithDefault Port 443) | default = 'None,
+                  invalid | Option (WithDefault Port 0) | default = 'None,
+                  name_server | Option (WithDefault String "dns.local") | default = 'None,
+                  inherited_port | Option Port | default = 'Some 8443,
+                  mode | [| 'Disabled, 'Count Number, 'Nested [| 'Local, 'Remote Port |], 'Groups (Array (Option Number)) |]
+                    | default = 'Disabled,
+                  policies | Array [| 'Fixed { rows | Number | default = 5 }, 'Auto |] | default = [],
+                  ports | Array [| 'Explicit Port, 'Auto |] | default = [],
+                  tags | Array [| 'Red, 'Blue |] | default = [],
+                } & definitions
                 "#,
         )
         .unwrap();

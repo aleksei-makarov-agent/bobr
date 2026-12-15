@@ -23,9 +23,7 @@ under the name `bobr-recipes`, or create a symbolic link with that name.
 Create `bobr.ncl` next to it:
 
 ```nickel
-{
-  evaluate = (import "bobr-recipes/config.ncl") {},
-}
+(import "bobr-recipes/config.ncl") {}
 ```
 
 The default goals build the GNOME QEMU image, initrd, and kernel.
@@ -208,10 +206,8 @@ The nested path makes the result a directory containing `etc/greeting.txt`.
 In `bobr.ncl`, pass the overlay to `config.ncl`:
 
 ```nickel
-{
-  evaluate = (import "bobr-recipes/config.ncl") {
-    overlays = [import "./overlay.ncl"],
-  },
+(import "bobr-recipes/config.ncl") {
+  overlays = [import "./overlay.ncl"],
 }
 ```
 
