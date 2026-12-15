@@ -24,7 +24,7 @@ let firewall = import "firewall.ncl" in
   config.system.files_contributions = config.networking |> match {
     'Disabled => {},
     'Enabled network => {
-      "etc/systemd/network/20-wired.network" =
+      "/etc/systemd/network/20-wired.network" =
         let dhcp = if network.dhcp then "yes" else "no" in
         let dns_lines =
           network.dns_servers

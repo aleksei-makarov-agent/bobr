@@ -1243,22 +1243,21 @@ mod tests {
             r#"
             {
               evaluate = fun definitions => {
-                config = {
-                  progress
-                    | [| 'Auto, 'Fixed {
-                      rows | Number | default = 5,
-                      label | String | default = "",
-                      generated | String | not_exported | default = "internal",
-                    } |]
-                    | default = 'Fixed { rows = 12 },
-                } & definitions,
-                outputs = [],
-              },
+                progress
+                  | [| 'Auto, 'Fixed {
+                    rows | Number | default = 5,
+                    label | String | default = "",
+                    generated | String | not_exported | default = "internal",
+                  } |]
+                  | default = 'Fixed { rows = 12 },
+                meta.outputs | not_exported = {},
+              } & definitions,
             }
         "#,
         )
         .unwrap();
         let config = Config::new(&entry, None).unwrap();
+        assert!(config.generate_saved().unwrap().is_empty());
         let mut profile = config.load().unwrap();
         let baseline = profile.clone();
         let options = config.evaluate(&profile.to_string()).unwrap();

@@ -14,7 +14,7 @@ let system = import "system.ncl" in
     files_contributions = config.weston |> match {
       'Disabled => {},
       'Enabled weston => {
-        "etc/xdg/weston/weston.ini" =
+        "/etc/xdg/weston/weston.ini" =
           "[shell]\ncursor-theme=%{weston.cursor_theme}\ncursor-size=%{std.to_string weston.cursor_size}\n",
       },
     },

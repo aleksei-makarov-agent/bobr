@@ -19,7 +19,7 @@ let Port = import "port-type.ncl" in
     files_contributions = config.openssh |> match {
       'Disabled => {},
       'Enabled ssh => {
-        "etc/ssh/sshd_config" =
+        "/etc/ssh/sshd_config" =
           let port_lines =
             ssh.ports
             |> std.array.map (fun { port } => "Port %{std.to_string port}\n")

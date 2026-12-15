@@ -253,7 +253,7 @@ impl Config {
     }
 
     pub(crate) fn evaluate(&self, profile: &str) -> Result<Options, String> {
-        let mut program = self.invocation(profile, "result.config")?;
+        let mut program = self.invocation(profile, "result")?;
         let config = program
             .eval()
             .map_err(|error| nickel_error(&program, error))?;
@@ -911,20 +911,25 @@ mod tests {
             &entry,
             r##"
             {
-              evaluate = fun definitions => {
-                outputs = [
-                  {
+              evaluate = fun definitions => definitions & {
+                meta.outputs | not_exported = {
+                  script = {
                     path = "%{definitions.meta.work_dir}/script.sh",
-                    format = "text",
+                    format = 'Text,
                     content = "#!/bin/sh\nexit 0\n",
                     executable = true,
                   },
-                  {
+                  request = {
                     path = "%{definitions.meta.work_dir}/request.json",
-                    format = "json",
+                    format = 'Json,
                     content = {},
                   },
-                ],
+                  settings = {
+                    path = "%{definitions.meta.work_dir}/settings.toml",
+                    format = 'Toml,
+                    content = { enabled = true },
+                  },
+                },
               },
             }
         "##,
@@ -940,6 +945,10 @@ mod tests {
         let execute_bits = |path| fs::metadata(path).unwrap().permissions().mode() & 0o111;
         assert_eq!(execute_bits(directory.path().join("script.sh")), 0o100);
         assert_eq!(execute_bits(request), 0);
+        assert_eq!(
+            fs::read_to_string(directory.path().join("settings.toml")).unwrap(),
+            "enabled = true\n",
+        );
     }
 
     #[test]
@@ -1025,7 +1034,7 @@ mod tests {
             } in
             let Option = fun T => [| 'None, 'Some T |] in
             let Schema = {
-              meta,
+              meta = { outputs | not_exported, .. },
               settings.hosts | Array String | doc "Additional hosts." | default = ["localhost"],
               settings.peers | Array Peer | default = [],
               settings.matrix | Array (Array Number) | default = [[]],
@@ -1034,13 +1043,15 @@ mod tests {
               generated | Number,
             } in
             {
-              evaluate = fun definitions => {
-                config | Schema = {
-                  internal = std.fail_with "hidden configuration was evaluated",
-                  generated | force = std.fail_with "derived output was evaluated",
-                } & definitions,
-                outputs = [],
-              },
+              evaluate = fun definitions => ({
+                internal = std.fail_with "hidden configuration was evaluated",
+                generated | force = std.fail_with "derived output was evaluated",
+                meta.outputs.lazy = {
+                  path = "%{definitions.meta.work_dir}/lazy.txt",
+                  format = 'Text,
+                  content = std.fail_with "output content was evaluated",
+                },
+              } & definitions) | Schema,
             }
         "#,
         )
@@ -1059,6 +1070,16 @@ mod tests {
             .unwrap();
 
         assert_eq!(options.keys().collect::<Vec<_>>(), ["meta", "settings"]);
+        let Node::Section { children: meta, .. } = options["meta"].as_ref() else {
+            panic!("meta should be a section");
+        };
+        assert_eq!(meta.keys().collect::<Vec<_>>(), ["entry_path", "work_dir"]);
+        assert!(
+            config
+                .generate_saved()
+                .unwrap_err()
+                .contains("output content was evaluated")
+        );
         let Node::Section {
             children: settings, ..
         } = options["settings"].as_ref()
@@ -1124,8 +1145,7 @@ mod tests {
             &entry,
             r#"{
               evaluate = fun _ => {
-                config.settings.files | { _ : Dyn } = {},
-                outputs = [],
+                settings.files | { _ : Dyn } = {},
               },
             }"#,
         )
@@ -1140,8 +1160,7 @@ mod tests {
             let Positive = std.contract.from_predicate (fun value => value > 0) in
             {
               evaluate = fun _ => {
-                config.ports | Array { port | Positive | default = 0 } = [],
-                outputs = [],
+                ports | Array { port | Positive | default = 0 } = [],
               },
             }"#,
         )
@@ -1233,22 +1252,19 @@ mod tests {
                 ) in
                 {
                   evaluate = fun definitions => {
-                    config = {
-                      name | Option String | default = 'None,
-                      count | Option Number | default = 'None,
-                      flag | Option Bool | default = 'None,
-                      port | Option (WithDefault Port 443) | default = 'None,
-                      invalid | Option (WithDefault Port 0) | default = 'None,
-                      name_server | Option (WithDefault String "dns.local") | default = 'None,
-                      inherited_port | Option Port | default = 'Some 8443,
-                      mode | [| 'Disabled, 'Count Number, 'Nested [| 'Local, 'Remote Port |], 'Groups (Array (Option Number)) |]
-                        | default = 'Disabled,
-                      policies | Array [| 'Fixed { rows | Number | default = 5 }, 'Auto |] | default = [],
-                      ports | Array [| 'Explicit Port, 'Auto |] | default = [],
-                      tags | Array [| 'Red, 'Blue |] | default = [],
-                    } & definitions,
-                    outputs = [],
-                  },
+                    name | Option String | default = 'None,
+                    count | Option Number | default = 'None,
+                    flag | Option Bool | default = 'None,
+                    port | Option (WithDefault Port 443) | default = 'None,
+                    invalid | Option (WithDefault Port 0) | default = 'None,
+                    name_server | Option (WithDefault String "dns.local") | default = 'None,
+                    inherited_port | Option Port | default = 'Some 8443,
+                    mode | [| 'Disabled, 'Count Number, 'Nested [| 'Local, 'Remote Port |], 'Groups (Array (Option Number)) |]
+                      | default = 'Disabled,
+                    policies | Array [| 'Fixed { rows | Number | default = 5 }, 'Auto |] | default = [],
+                    ports | Array [| 'Explicit Port, 'Auto |] | default = [],
+                    tags | Array [| 'Red, 'Blue |] | default = [],
+                  } & definitions,
                 }
                 "#,
         )
@@ -1337,8 +1353,8 @@ mod tests {
     #[test]
     fn enum_record_round_trips_sparse_profile() {
         let directory = tempfile::tempdir().unwrap();
-        let entry = directory.path().join("machine.ncl");
-        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/machine.ncl");
+        let entry = directory.path().join("config.ncl");
+        let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/config.ncl");
         fs::write(&entry, format!("import {}", nickel_path(&example).unwrap())).unwrap();
 
         let configuration = Config::new(&entry, Some(directory.path())).unwrap();
@@ -1373,9 +1389,9 @@ mod tests {
             .save_and_generate(&definitions.to_string(), true)
             .unwrap();
         assert_eq!(configuration.load().unwrap(), definitions);
-        let machine = directory.path().join("machine.json");
+        let config_json = directory.path().join("config.json");
         let sshd_config = directory.path().join("etc/ssh/sshd_config");
-        let generated = fs::read_to_string(&machine).unwrap();
+        let generated = fs::read_to_string(&config_json).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&generated).unwrap()["openssh"],
             json!({ "open_firewall": true, "ports": [{"port": 2222}, {"port": 22}] }),
@@ -1401,7 +1417,7 @@ mod tests {
             .unwrap();
         assert!(!written.contains(&sshd_config));
         assert_eq!(configuration.load().unwrap(), definitions);
-        let generated = fs::read_to_string(&machine).unwrap();
+        let generated = fs::read_to_string(&config_json).unwrap();
         assert_eq!(
             serde_json::from_str::<Value>(&generated).unwrap()["openssh"],
             Value::Null

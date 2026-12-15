@@ -32,17 +32,18 @@ Delete the generated `examples/etc/` directory before each generation to
 clear files from disabled modules.
 
 ```sh
-bobr-config --work-dir examples examples/machine.ncl
-bobr-config --generate --work-dir examples examples/machine.ncl
+bobr-config --work-dir examples examples/config.ncl
+bobr-config --generate --work-dir examples examples/config.ncl
 ```
 
-Both commands write `examples/machine.json` and the guest files from
-`system.files_contributions` under `examples/etc/`.
+Both commands write `examples/config.json` and the default guest files
+under `examples/etc/`.
 Select `Enabled` for `openssh`, then expand it to edit its ports and firewall
 setting.
-Add an item to `system.files` to configure another guest file.
+Add an item to `system.files` with an absolute guest path such as
+`/etc/custom.conf` to write `examples/etc/custom.conf`.
 Choose `diagnostics.journal_storage` to configure how journald stores logs.
-In `machine.json`, enabled optional records appear as objects and disabled
+In `config.json`, enabled optional records appear as objects and disabled
 ones as `null`.
 
 ## Nickel interface
@@ -50,18 +51,20 @@ ones as `null`.
 The entry file exports `evaluate`.
 
 ```text
-evaluate : Definitions -> { config: Record, outputs: Array Output }
+evaluate : Definitions -> Config
 
-Output = { path, format, content, executable? }
+Config.meta.outputs = { _ : Output }
+Output = { path, format: Format, content, executable? }
+Format = [| 'Text, 'Json, 'Toml |]
 ```
 
 - The configurator passes the profile as `Definitions`. The shared `meta` module
   requires absolute paths for `meta.work_dir` and `meta.entry_path`.
-- The editor reads fields and `| doc "…"` descriptions from `config`.
+- The editor reads fields and `| doc "…"` descriptions from the returned configuration.
   It skips fields and branches marked `| not_exported` or with a merge
   priority above the profile's priority of zero, including `| force`.
   Use `| default` for values that a profile can override.
-- The editor shows the saved value or the value from `config`. It accepts
+- The editor shows the saved value or the value from the configuration. It accepts
   plain text for strings, number literals for numbers, and checkboxes for
   booleans. Editable dictionaries cause an error.
 - Closed enumerations open a list of choices in declaration order. A variant
@@ -80,10 +83,11 @@ Output = { path, format, content, executable? }
   inherited argument preserves its current editable fields. Choosing another
   variant replaces the argument. **Reset** removes the entire enumeration
   override so the project supplies the value again.
-- `outputs` describes the files to generate. The project supplies an
-  absolute `path` for each file. The generator creates missing parent
-  directories and evaluates `content` at generation time. Format `text`
-  writes a string verbatim. Formats `json` and `toml` serialize the value,
+- `meta.outputs` holds the named file descriptors to generate. The shared
+  `meta` module defaults it to an empty record and hides it from the editor.
+  The project supplies an absolute `path` for each file. The generator creates
+  missing parent directories and evaluates `content` at generation time. Format `'Text`
+  writes a string verbatim. Formats `'Json` and `'Toml` serialize the value,
   so project rules must convert enumeration variants with arguments to
   serializable data first.
   `executable` is a boolean that defaults to `false`. Set it to `true` to
@@ -94,17 +98,32 @@ Output = { path, format, content, executable? }
 ## Module library
 
 [`lib/module.ncl`](lib/module.ncl) supplies the `Module` contract.
-[`lib/meta.ncl`](lib/meta.ncl) is a module that declares the launch paths.
-Each module merges its dependencies with its own `Schema` and `config`
-using Nickel's `&` and applies the `Module` contract. The entry file
-[`examples/machine.ncl`](examples/machine.ncl) merges the selected modules,
-the `meta` module, and the profile, then applies the contract to the result.
+[`lib/meta.ncl`](lib/meta.ncl) declares the launch paths and `meta.outputs`.
+Each module imports its dependencies, merges them with its own declarations
+using Nickel's `&`, and applies the `Module` contract.
+[`examples/config.ncl`](examples/config.ncl) lists only the root modules
+and merges them with the profile. For example, `timesyncd` brings in
+`networking`, which in turn brings in `system` and `firewall`.
+Modules read each other's settings through the merged `config`.
+Modules contribute files under `config.meta.outputs.<name>`. The name
+identifies the contribution, and its `path` sets the destination.
 
-Run `nickel eval --field config examples/modules/openssh.ncl` to check the
-module and its dependencies with their defaults, including hidden fields.
+Run `./examples/test-modules.sh` to check each module independently with
+standalone Nickel. To check a single module, use `nickel eval`.
+The `outputs` module also needs the two launch paths.
+
+```sh
+nickel eval --field config examples/modules/openssh.ncl
+nickel eval --field config <<'NCL'
+(import "examples/modules/outputs.ncl") & {
+  config.meta = { work_dir = "/tmp", entry_path = "/tmp/config.ncl" },
+}
+NCL
+```
 
 For each collection `x`, the editable field `x` holds the explicit values.
 The hidden `x_contributions` record combines them with module contributions.
 List contributions are keyed by contributor. Kernel argument contributions
-carry an explicit `order`. The `system.files_contributions` record is keyed
-by guest path and supplies the generated text files.
+carry an explicit `order`. The `system.files_contributions` record maps
+absolute guest paths to file contents. The `outputs` module prefixes each
+path with `meta.work_dir` when creating `meta.outputs`.

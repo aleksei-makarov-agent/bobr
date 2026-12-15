@@ -71,9 +71,9 @@ let Module = import "bobr-recipes/config/lib/module.ncl" in
 } | Module
 ```
 
-`evaluate` receives the record from `bobr.values.ncl` and returns the
-configuration and the generated outputs. The `meta` section holds the launch
-paths. Build, repository, and QEMU settings live under `bobr`.
+`evaluate` receives the record from `bobr.values.ncl` and returns the merged
+configuration. The `meta` section holds the launch paths and file descriptors
+in `meta.outputs`. Build, repository, and QEMU settings live under `bobr`.
 The configuration generates `request.json` from the ordered package-set
 attributes in `bobr.build.goals` and writes `run-qemu.sh`. The
 `to_request_goals` function in `recipe-lib.ncl` lowers the shared recipe graph

@@ -13,7 +13,7 @@ let networking = import "networking.ncl" in
     files_contributions = config.timesyncd |> match {
       'Disabled => {},
       'Enabled clock => {
-        "etc/systemd/timesyncd.conf.d/10-servers.conf" =
+        "/etc/systemd/timesyncd.conf.d/10-servers.conf" =
           "[Time]\nNTP=%{std.string.join " " clock.servers}\n",
       },
     },
