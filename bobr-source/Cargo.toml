@@ -33,6 +33,11 @@ ureq.workspace = true
 xz2.workspace = true
 zip.workspace = true
 
+[target.'cfg(target_env = "musl")'.dependencies]
+# Build these libraries for musl instead of using host libraries from pkg-config.
+bzip2 = { workspace = true, features = ["static"] }
+xz2 = { workspace = true, features = ["static"] }
+
 [dev-dependencies]
 ed25519-dalek.workspace = true
 fsobj-hash.workspace = true
