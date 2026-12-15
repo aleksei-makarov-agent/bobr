@@ -1,6 +1,5 @@
 let Module = import "lib/module.ncl" in
 let modules = [
-  import "modules/outputs.ncl",
   import "modules/qemu.ncl",
   import "modules/openssh.ncl",
   import "modules/weston.ncl",

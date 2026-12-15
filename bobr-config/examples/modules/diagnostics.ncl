@@ -14,7 +14,6 @@ let system = import "system.ncl" in
   config.system = {
     packages_contributions.diagnostics =
       if config.diagnostics.include_tools then ["iproute2", "procps_ng", "vim"] else [],
-    files_contributions."/etc/systemd/journald.conf.d/60-storage.conf" = "[Journal]\nStorage=%{std.to_string config.diagnostics.journal_storage}\n",
     kernel_args_contributions.diagnostics = {
       order = 200,
       values =
@@ -24,4 +23,7 @@ let system = import "system.ncl" in
           [],
     },
   },
+
+  config.outputs_contributions."/etc/systemd/journald.conf.d/60-storage.conf" =
+    "[Journal]\nStorage=%{std.to_string config.diagnostics.journal_storage}\n",
 }) | Module

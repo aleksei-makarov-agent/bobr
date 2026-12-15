@@ -9,14 +9,14 @@ let system = import "system.ncl" in
     | doc "Include the Weston compositor and generate its configuration."
     | default = 'Disabled,
 
-  config.system = {
-    packages_contributions.weston = if config.weston == 'Disabled then [] else ["weston"],
-    files_contributions = config.weston |> match {
-      'Disabled => {},
-      'Enabled weston => {
-        "/etc/xdg/weston/weston.ini" =
-          "[shell]\ncursor-theme=%{weston.cursor_theme}\ncursor-size=%{std.to_string weston.cursor_size}\n",
-      },
+  config.system.packages_contributions.weston =
+    if config.weston == 'Disabled then [] else ["weston"],
+
+  config.outputs_contributions = config.weston |> match {
+    'Disabled => {},
+    'Enabled weston => {
+      "/etc/xdg/weston/weston.ini" =
+        "[shell]\ncursor-theme=%{weston.cursor_theme}\ncursor-size=%{std.to_string weston.cursor_size}\n",
     },
   },
 }) | Module

@@ -21,7 +21,7 @@ let firewall = import "firewall.ncl" in
     'Enabled network => if network.dhcp then [68, 546] else [],
   },
 
-  config.system.files_contributions = config.networking |> match {
+  config.outputs_contributions = config.networking |> match {
     'Disabled => {},
     'Enabled network => {
       "/etc/systemd/network/20-wired.network" =

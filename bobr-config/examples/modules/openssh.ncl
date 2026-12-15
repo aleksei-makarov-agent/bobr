@@ -16,17 +16,18 @@ let Port = import "port-type.ncl" in
   config.system = {
     packages_contributions.openssh = if config.openssh == 'Disabled then [] else ["openssh"],
     enabled_units_contributions.openssh = if config.openssh == 'Disabled then [] else ["sshd.service"],
-    files_contributions = config.openssh |> match {
-      'Disabled => {},
-      'Enabled ssh => {
-        "/etc/ssh/sshd_config" =
-          let port_lines =
-            ssh.ports
-            |> std.array.map (fun { port } => "Port %{std.to_string port}\n")
-            |> std.string.join ""
-          in
-          port_lines ++ "PasswordAuthentication no\nPermitRootLogin no\n",
-      },
+  },
+
+  config.outputs_contributions = config.openssh |> match {
+    'Disabled => {},
+    'Enabled ssh => {
+      "/etc/ssh/sshd_config" =
+        let port_lines =
+          ssh.ports
+          |> std.array.map (fun { port } => "Port %{std.to_string port}\n")
+          |> std.string.join ""
+        in
+        port_lines ++ "PasswordAuthentication no\nPermitRootLogin no\n",
     },
   },
 

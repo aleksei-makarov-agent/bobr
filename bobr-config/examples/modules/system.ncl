@@ -1,4 +1,5 @@
 let Module = import "../lib/module.ncl" in
+let outputs = import "outputs.ncl" in
 let WithDefault = fun T initial =>
   std.contract.custom (fun label value =>
     std.contract.check T label (if value == null then initial else value)
@@ -10,7 +11,7 @@ let Swappiness =
     std.contract.from_predicate (fun value => value <= 200),
   ]
 in
-{
+(outputs & {
   Schema.system = {
     hostname | String | doc "Hostname of the guest system." | default = "bobr",
     locale | String | doc "Default locale of the guest system." | default = "C.UTF-8",
@@ -45,7 +46,6 @@ in
       | doc "Additional guest files."
       | default
       = [],
-    files_contributions | { _ : String } | std.record.FieldsMatch "^/" | not_exported | default = {},
   },
 
   config.system = {
@@ -53,29 +53,30 @@ in
     packages_contributions.base = ["bash", "coreutils", "iproute2", "systemd", "tzdata"],
     packages_contributions.profile = config.system.packages,
     enabled_units_contributions.profile = config.system.enabled_units,
-    files_contributions =
-      {
-        "/etc/hostname" = "%{config.system.hostname}\n",
-        "/etc/locale.conf" = "LANG=%{config.system.locale}\n",
-      }
-      & (
-        config.system.files
-        |> std.array.map (fun { path, content } => { field = path, value = content })
-        |> std.record.from_array
-      )
-      & (
-        config.system.login_banner
-        |> match {
-          'Hidden => {},
-          'Text text => { "/etc/issue" = "%{text}\n" },
-        }
-      )
-      & (
-        config.system.swappiness
-        |> match {
-          'SystemDefault => {},
-          'Override value => { "/etc/sysctl.d/90-swappiness.conf" = "vm.swappiness = %{std.to_string value}\n" },
-        }
-      ),
   },
-} | Module
+
+  config.outputs_contributions =
+    {
+      "/etc/hostname" = "%{config.system.hostname}\n",
+      "/etc/locale.conf" = "LANG=%{config.system.locale}\n",
+    }
+    & (
+      config.system.files
+      |> std.array.map (fun { path, content } => { field = path, value = content })
+      |> std.record.from_array
+    )
+    & (
+      config.system.login_banner
+      |> match {
+        'Hidden => {},
+        'Text text => { "/etc/issue" = "%{text}\n" },
+      }
+    )
+    & (
+      config.system.swappiness
+      |> match {
+        'SystemDefault => {},
+        'Override value => { "/etc/sysctl.d/90-swappiness.conf" = "vm.swappiness = %{std.to_string value}\n" },
+      }
+    ),
+}) | Module

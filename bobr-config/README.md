@@ -110,12 +110,12 @@ identifies the contribution, and its `path` sets the destination.
 
 Run `./examples/test-modules.sh` to check each module independently with
 standalone Nickel. To check a single module, use `nickel eval`.
-The `outputs` module also needs the two launch paths.
+Modules that include `meta` need the two launch paths.
 
 ```sh
-nickel eval --field config examples/modules/openssh.ncl
+nickel eval --field config examples/modules/firewall.ncl
 nickel eval --field config <<'NCL'
-(import "examples/modules/outputs.ncl") & {
+(import "examples/modules/openssh.ncl") & {
   config.meta = { work_dir = "/tmp", entry_path = "/tmp/config.ncl" },
 }
 NCL
@@ -124,6 +124,6 @@ NCL
 For each collection `x`, the editable field `x` holds the explicit values.
 The hidden `x_contributions` record combines them with module contributions.
 List contributions are keyed by contributor. Kernel argument contributions
-carry an explicit `order`. The `system.files_contributions` record maps
+carry an explicit `order`. The `outputs_contributions` record maps
 absolute guest paths to file contents. The `outputs` module prefixes each
 path with `meta.work_dir` when creating `meta.outputs`.

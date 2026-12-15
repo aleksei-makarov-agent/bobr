@@ -1,6 +1,5 @@
 let Module = import "../lib/module.ncl" in
 let meta = import "../lib/meta.ncl" in
-let system = import "system.ncl" in
 let rec to_json = fun value =>
   if std.is_record value then
     std.record.map (fun _ field => to_json field) value
@@ -19,7 +18,13 @@ let rec to_json = fun value =>
     }
 in
 
-(meta & system & {
+(meta & {
+  Schema.outputs_contributions
+    | { _ : String }
+    | std.record.FieldsMatch "^/"
+    | not_exported
+    | default = {},
+
   config.meta.outputs =
     let work_dir = std.string.replace_regex "/+$" "" config.meta.work_dir in
     {
@@ -32,7 +37,7 @@ in
       },
     }
     & (
-      config.system.files_contributions
+      config.outputs_contributions
       |> std.record.map (fun guest_path text => {
         path = "%{work_dir}%{guest_path}",
         format = 'Text,

@@ -8,14 +8,14 @@ let networking = import "networking.ncl" in
     | doc "Enable systemd-timesyncd. Defaults to the networking setting.",
 
   config.timesyncd | default = if config.networking == 'Disabled then 'Disabled else 'Enabled {},
-  config.system = {
-    enabled_units_contributions.timesyncd = if config.timesyncd == 'Disabled then [] else ["systemd-timesyncd.service"],
-    files_contributions = config.timesyncd |> match {
-      'Disabled => {},
-      'Enabled clock => {
-        "/etc/systemd/timesyncd.conf.d/10-servers.conf" =
-          "[Time]\nNTP=%{std.string.join " " clock.servers}\n",
-      },
+  config.system.enabled_units_contributions.timesyncd =
+    if config.timesyncd == 'Disabled then [] else ["systemd-timesyncd.service"],
+
+  config.outputs_contributions = config.timesyncd |> match {
+    'Disabled => {},
+    'Enabled clock => {
+      "/etc/systemd/timesyncd.conf.d/10-servers.conf" =
+        "[Time]\nNTP=%{std.string.join " " clock.servers}\n",
     },
   },
 }) | Module
