@@ -19,10 +19,12 @@ let Output = {
   executable | Bool | optional,
 }
 in
-let Meta = Paths & {
-  outputs | { _ : Output } | not_exported | default = {},
-  ..
-}
+let Meta =
+  Paths
+  & {
+    outputs | { _ : Output } | not_exported | default = {},
+    ..
+  }
 in
 let Definitions = { meta | Paths, .. } in
 let Config = { meta | Meta, .. } in
