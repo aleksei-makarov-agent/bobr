@@ -60,7 +60,7 @@ struct Generation {
 }
 
 struct SaveResult {
-    profile: String,
+    values_source: String,
     edit: Option<(Vec<PathKey>, Option<Options>)>,
     outputs: Result<Vec<PathBuf>, String>,
 }
@@ -144,15 +144,15 @@ fn option_at<'a>(options: &'a Options, path: &[PathKey]) -> Option<&'a Node> {
         })
 }
 
-fn update_profile(
-    profile: &mut NickelValue,
+fn update_definitions(
+    definitions: &mut NickelValue,
     options: &Options,
     path: &[PathKey],
     value: Option<NickelValue>,
 ) -> Result<(), String> {
     for (depth, key) in path.iter().enumerate() {
         let parent_path = &path[..depth];
-        let saved = lookup(profile, parent_path);
+        let saved = lookup(definitions, parent_path);
         let seed = match key {
             PathKey::Index(_) if saved.and_then(|array| child_value(array, key)).is_none() => {
                 option_at(options, parent_path)
@@ -183,13 +183,13 @@ fn update_profile(
         };
         if let Some(node) = seed {
             update(
-                profile,
+                definitions,
                 parent_path,
-                Some(read_editor_data(node.profile_source())?),
+                Some(read_editor_data(node.nickel_source())?),
             );
         }
     }
-    update(profile, path, value);
+    update(definitions, path, value);
     Ok(())
 }
 
@@ -723,7 +723,7 @@ fn set_definition(
     value: Option<NickelValue>,
 ) -> Result<(), String> {
     let mut candidate = state.definitions.clone();
-    update_profile(&mut candidate, &state.options, path, value)?;
+    update_definitions(&mut candidate, &state.options, path, value)?;
     if candidate != state.definitions {
         state.options = state.config.evaluate(&candidate.to_string())?;
         state.definitions = candidate;
@@ -798,7 +798,7 @@ fn edit_array(siv: &mut Cursive, path: &[PathKey], edit: ArrayEdit) {
             })
         })
         .cloned()
-        .map_or_else(|| read_editor_data(node.profile_source()), Ok);
+        .map_or_else(|| read_editor_data(node.nickel_source()), Ok);
     let mut items = match items {
         Ok(items) => array_items(&items),
         Err(error) => {
@@ -929,7 +929,8 @@ fn save(siv: &mut Cursive) {
     let config = state.config.clone();
     let mut definitions = state.definitions.clone();
     let path = if let Some((path, value)) = draft {
-        if let Err(error) = update_profile(&mut definitions, &state.options, &path, Some(value)) {
+        if let Err(error) = update_definitions(&mut definitions, &state.options, &path, Some(value))
+        {
             show_error(siv, error);
             return;
         }
@@ -938,16 +939,18 @@ fn save(siv: &mut Cursive) {
         None
     };
     let validate = definitions != state.definitions;
-    let profile_changed = definitions != state.saved;
-    let profile = definitions.to_string();
+    let values_changed = definitions != state.saved;
+    let values_source = definitions.to_string();
     let started = Instant::now();
     let worker = thread::Builder::new()
         .name("generate".into())
         .spawn(move || {
-            let options = validate.then(|| config.evaluate(&profile)).transpose()?;
-            let outputs = config.save_and_generate(&profile, profile_changed);
+            let options = validate
+                .then(|| config.evaluate(&values_source))
+                .transpose()?;
+            let outputs = config.save_and_generate(&values_source, values_changed);
             Ok(SaveResult {
-                profile,
+                values_source,
                 edit: path.map(|path| (path, options)),
                 outputs,
             })
@@ -996,7 +999,7 @@ fn finish_generation(siv: &mut Cursive) {
         Err(error) => {
             if let Some((path, options)) = result.edit {
                 if let Some(options) = options {
-                    match read_editor_data(result.profile) {
+                    match read_editor_data(result.values_source) {
                         Ok(definitions) => state.definitions = definitions,
                         Err(error) => {
                             show_error(siv, error);
@@ -1255,9 +1258,9 @@ mod tests {
         .unwrap();
         let config = Config::new(&entry, None).unwrap();
         assert!(config.generate_saved().unwrap().is_empty());
-        let mut profile = config.load().unwrap();
-        let baseline = profile.clone();
-        let options = config.evaluate(&profile.to_string()).unwrap();
+        let mut definitions = config.load().unwrap();
+        let baseline = definitions.clone();
+        let options = config.evaluate(&definitions.to_string()).unwrap();
         let path = [
             PathKey::Field("progress".into()),
             PathKey::Payload,
@@ -1266,19 +1269,19 @@ mod tests {
         let label = NickelValue::string_posless("jobs");
         assert!(!resettable(&path));
         assert!(resettable(&path[..1]));
-        update_profile(&mut profile, &options, &path, Some(label.clone())).unwrap();
-        assert_eq!(lookup(&profile, &path), Some(&label));
+        update_definitions(&mut definitions, &options, &path, Some(label.clone())).unwrap();
+        assert_eq!(lookup(&definitions, &path), Some(&label));
         let expected = read_editor_data(r#"'Fixed { rows = 12, label = "jobs" }"#.into()).unwrap();
-        assert_eq!(lookup(&profile, &path[..1]), Some(&expected));
+        assert_eq!(lookup(&definitions, &path[..1]), Some(&expected));
 
         config
-            .save_and_generate(&profile.to_string(), true)
+            .save_and_generate(&definitions.to_string(), true)
             .unwrap();
-        let mut profile = config.load().unwrap();
-        let options = config.evaluate(&profile.to_string()).unwrap();
-        update_profile(&mut profile, &options, &path[..1], None).unwrap();
-        assert_eq!(profile, baseline);
-        let options = config.evaluate(&profile.to_string()).unwrap();
+        let mut definitions = config.load().unwrap();
+        let options = config.evaluate(&definitions.to_string()).unwrap();
+        update_definitions(&mut definitions, &options, &path[..1], None).unwrap();
+        assert_eq!(definitions, baseline);
+        let options = config.evaluate(&definitions.to_string()).unwrap();
         assert!(
             matches!(option_at(&options, &path), Some(Node::Scalar(spec))
             if spec.value == EditValue::String(String::new()))
@@ -1299,17 +1302,17 @@ mod tests {
             element: ArrayElement::Value(r#""""#.into()),
         }));
         let options = Options::from([("names".to_owned(), values)]);
-        let mut profile = NickelValue::empty_record();
+        let mut definitions = NickelValue::empty_record();
         let path = [PathKey::Field("names".into()), PathKey::Index(1)];
-        update_profile(
-            &mut profile,
+        update_definitions(
+            &mut definitions,
             &options,
             &path,
             Some(NickelValue::string_posless("changed")),
         )
         .unwrap();
         assert_eq!(
-            profile,
+            definitions,
             read_editor_data(r#"{ names = ["first", "changed"] }"#.into()).unwrap(),
         );
     }

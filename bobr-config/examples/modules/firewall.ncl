@@ -11,7 +11,7 @@ let port_numbers = std.array.map (fun { port } => port) in
   },
 
   config.firewall = {
-    tcp_ports_contributions.profile = port_numbers config.firewall.tcp_ports,
-    udp_ports_contributions.profile = port_numbers config.firewall.udp_ports,
+    tcp_ports_contributions.user = port_numbers config.firewall.tcp_ports,
+    udp_ports_contributions.user = port_numbers config.firewall.udp_ports,
   },
 } | Module

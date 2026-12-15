@@ -20,7 +20,7 @@ parser = argparse.ArgumentParser(
 )
 parser.add_argument("entry", metavar="ENTRY.ncl")
 parser.add_argument(
-    "--work-dir", metavar="DIR", action="append", default=[], help="Initial profile working directory"
+    "--work-dir", metavar="DIR", action="append", default=[], help="Set meta.work_dir if missing"
 )
 args = parser.parse_args(sys.argv[2:])
 if len(args.work_dir) > 1:
@@ -30,7 +30,7 @@ if Path(args.entry).suffix != ".ncl":
 launch_dir = os.getcwd()
 entry = os.path.join(launch_dir, args.entry)
 work_dir = os.path.join(launch_dir, args.work_dir[0]) if args.work_dir else launch_dir
-profile = Path(entry).with_suffix(".values.ncl")
+values_file = Path(entry).with_suffix(".values.ncl")
 
 
 def literal(text):
@@ -89,37 +89,37 @@ try:
     entry_path = Path(entry).resolve(strict=True)
     if not entry_path.is_file():
         raise ValueError(f"Entry is not a file: {entry_path}")
-    profile_path = destination(profile)
-    if profile_path == entry_path:
-        raise ValueError(f"Profile points to the entry file: {profile_path}")
+    values_path = destination(values_file)
+    if values_path == entry_path:
+        raise ValueError(f"Values file points to the entry file: {values_path}")
 
-    profile_import = f"(import {literal(str(profile))})"
-    source = profile_import if profile.exists() else "{}"
+    values_import = f"(import {literal(str(values_file))})"
+    source = values_import if values_file.exists() else "{}"
     initial = nickel("eval", f"""
-    let profile = {source} in
-    let meta = std.record.get_or "meta" {{}} profile in
+    let definitions = {source} in
+    let meta = std.record.get_or "meta" {{}} definitions in
     let has_work_dir = std.record.has_field "work_dir" meta in
     let has_entry_path = std.record.has_field "entry_path" meta in
     if has_work_dir && has_entry_path then
       null
     else
-      profile
+      definitions
       & (if has_work_dir then {{}} else {{ meta.work_dir = {literal(work_dir)} }})
       & (if has_entry_path then {{}} else {{ meta.entry_path = {literal(entry)} }})
     """)
     if initial.strip() != "null":
-        write_files({profile_path: (initial, False)})
+        write_files({values_path: (initial, False)})
 
     outputs = json.loads(nickel("export", f"""
     let runtime = import {literal(str(directory / "runtime.ncl"))} in
     let {{ Entry, .. }} = import {literal(str(directory / "lib/entry.ncl"))} in
     let entry | Entry = import {literal(entry)} in
-    runtime.plan (entry {profile_import})
+    runtime.plan (entry {values_import})
     """))
     files = {}
     for output in outputs:
         path = destination(Path(output["path"]))
-        if any(path.is_relative_to(other) or other.is_relative_to(path) for other in (entry_path, profile_path, *files)):
+        if any(path.is_relative_to(other) or other.is_relative_to(path) for other in (entry_path, values_path, *files)):
             raise ValueError(f"Conflicting destination: {path}")
         files[path] = (output["content"], output["executable"])
     write_files(files)

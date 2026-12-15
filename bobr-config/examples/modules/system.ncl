@@ -49,10 +49,10 @@ in
   },
 
   config.system = {
-    kernel_args_contributions.profile = { order = 300, values = config.system.kernel_args },
+    kernel_args_contributions.user = { order = 300, values = config.system.kernel_args },
     packages_contributions.base = ["bash", "coreutils", "iproute2", "systemd", "tzdata"],
-    packages_contributions.profile = config.system.packages,
-    enabled_units_contributions.profile = config.system.enabled_units,
+    packages_contributions.user = config.system.packages,
+    enabled_units_contributions.user = config.system.enabled_units,
   },
 
   config.outputs_contributions =

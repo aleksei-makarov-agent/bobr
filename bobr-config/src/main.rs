@@ -23,11 +23,11 @@ static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 struct Args {
     #[arg(value_name = "ENTRY.ncl", value_parser = parse_entry, required_unless_present = "init_lib")]
     entry: Option<PathBuf>,
-    #[arg(long, value_name = "DIR", help = "Initial profile working directory")]
+    #[arg(long, value_name = "DIR", help = "Set meta.work_dir if missing")]
     work_dir: Option<PathBuf>,
     #[arg(
         long,
-        help = "Generate files from the saved profile without opening the editor"
+        help = "Generate files from saved values without opening the editor"
     )]
     generate: bool,
     #[arg(long, conflicts_with_all = ["entry", "work_dir", "generate"], help = "Create lib/ in the current directory")]

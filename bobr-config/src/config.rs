@@ -119,7 +119,7 @@ impl EditValue {
 }
 
 impl Node {
-    pub(crate) fn profile_source(&self) -> String {
+    pub(crate) fn nickel_source(&self) -> String {
         match self {
             Self::Scalar(spec) => match &spec.value {
                 EditValue::Bool(value) => value.to_string(),
@@ -130,7 +130,7 @@ impl Node {
                 let items: Vec<_> = array
                     .children
                     .iter()
-                    .map(|item| item.profile_source())
+                    .map(|item| item.nickel_source())
                     .collect();
                 format!("[{}]", items.join(", "))
             }
@@ -138,11 +138,7 @@ impl Node {
                 let fields: Vec<_> = children
                     .iter()
                     .map(|(name, node)| {
-                        format!(
-                            "{} = {}",
-                            ident_quoted(name.as_str()),
-                            node.profile_source()
-                        )
+                        format!("{} = {}", ident_quoted(name.as_str()), node.nickel_source())
                     })
                     .collect();
                 format!("{{{}}}", fields.join(", "))
@@ -150,7 +146,7 @@ impl Node {
             Self::Enum(spec) => {
                 let tag = NickelValue::enum_tag_posless(spec.tag()).to_string();
                 match &spec.payload {
-                    Some(payload) => format!("{tag} ({})", payload.profile_source()),
+                    Some(payload) => format!("{tag} ({})", payload.nickel_source()),
                     None => tag,
                 }
             }
@@ -193,11 +189,15 @@ impl Config {
         })
     }
 
-    fn invocation(&self, profile: &str, expression: &str) -> Result<Program<CacheImpl>, String> {
+    fn invocation(
+        &self,
+        values_source: &str,
+        expression: &str,
+    ) -> Result<Program<CacheImpl>, String> {
         let source = format!(
             "let runtime = ({RUNTIME}) in
              let entry | ({ENTRY_CONTRACTS}).Entry = import {entry} in
-             let result = entry ({profile})
+             let result = entry ({values_source})
              in {expression}",
             entry = nickel_path(&self.entry)?,
         );
@@ -211,13 +211,13 @@ impl Config {
             Err(error) => return Err(format!("{}: {error}", self.values.display())),
         };
         if definitions.as_record().is_none() {
-            return Err("Expected a profile record".to_owned());
+            return Err("Expected a record in the values file".to_owned());
         }
         let mut meta = record_field(&definitions, "meta")
             .cloned()
             .unwrap_or_else(NickelValue::empty_record);
         if meta.as_record().is_none() {
-            return Err("Expected a record for profile meta".to_owned());
+            return Err("Expected `meta` in the values file to be a record".to_owned());
         }
         let mut changed = false;
         for (name, path) in [("work_dir", &self.work_dir), ("entry_path", &self.entry)] {
@@ -238,15 +238,15 @@ impl Config {
             if !entry.is_file() {
                 return Err(format!("Entry is not a file: {}", entry.display()));
             }
-            let profile = destination(&self.values)?;
-            if entry == profile {
+            let values_path = destination(&self.values)?;
+            if entry == values_path {
                 return Err(format!(
-                    "Profile points to the entry file: {}",
-                    profile.display()
+                    "Values file points to the entry file: {}",
+                    values_path.display()
                 ));
             }
             set_record_field(&mut definitions, "meta", Some(meta));
-            let (path, temporary) = stage(profile_output(profile, &definitions.to_string()))?;
+            let (path, temporary) = stage(values_output(values_path, &definitions.to_string()))?;
             temporary
                 .persist(&path)
                 .map_err(|error| format!("{}: {}", path.display(), error.error))?;
@@ -254,8 +254,8 @@ impl Config {
         Ok(definitions)
     }
 
-    pub(crate) fn evaluate(&self, profile: &str) -> Result<Options, String> {
-        let mut program = self.invocation(profile, "result")?;
+    pub(crate) fn evaluate(&self, values_source: &str) -> Result<Options, String> {
+        let mut program = self.invocation(values_source, "result")?;
         let config = program
             .eval()
             .map_err(|error| nickel_error(&program, error))?;
@@ -264,20 +264,20 @@ impl Config {
 
     pub(crate) fn save_and_generate(
         &self,
-        profile_source: &str,
-        profile_changed: bool,
+        values_source: &str,
+        values_changed: bool,
     ) -> Result<Vec<PathBuf>, String> {
         let outputs: Vec<Output> = serde_json::from_str(&export(
-            self.invocation(profile_source, "runtime.plan result")?,
+            self.invocation(values_source, "runtime.plan result")?,
             ExportFormat::Json,
         )?)
         .map_err(|error| error.to_string())?;
         let entry = destination(&self.entry)?;
-        let profile = destination(&self.values)?;
+        let values_path = destination(&self.values)?;
         let mut files = Vec::<Output>::new();
         for output in outputs {
             let path = destination(&output.path)?;
-            if [&entry, &profile]
+            if [&entry, &values_path]
                 .into_iter()
                 .chain(files.iter().map(|file| &file.path))
                 .any(|other| path.starts_with(other) || other.starts_with(&path))
@@ -286,14 +286,14 @@ impl Config {
             }
             files.push(Output { path, ..output });
         }
-        if entry == profile {
+        if entry == values_path {
             return Err(format!(
-                "Profile points to the entry file: {}",
-                profile.display()
+                "Values file points to the entry file: {}",
+                values_path.display()
             ));
         }
-        if profile_changed {
-            files.push(profile_output(profile, profile_source));
+        if values_changed {
+            files.push(values_output(values_path, values_source));
         }
 
         let staged = files
@@ -784,7 +784,7 @@ pub(crate) fn record_field<'a>(value: &'a NickelValue, name: &str) -> Option<&'a
 
 pub(crate) fn set_record_field(record: &mut NickelValue, name: &str, value: Option<NickelValue>) {
     let ValueContentRefMut::Record(fields) = record.content_make_mut() else {
-        unreachable!("profile updates always target a record");
+        unreachable!("field updates always target a record");
     };
     let name = LocIdent::from(name);
     if let Some(fields) = fields.into_opt() {
@@ -834,10 +834,10 @@ fn destination(path: &Path) -> Result<PathBuf, String> {
     Err(format!("Cannot resolve path: {}", path.display()))
 }
 
-fn profile_output(path: PathBuf, profile: &str) -> Output {
+fn values_output(path: PathBuf, values_source: &str) -> Output {
     Output {
         path,
-        content: format!("{profile}\n"),
+        content: format!("{values_source}\n"),
         executable: false,
     }
 }
@@ -982,7 +982,7 @@ mod tests {
     }
 
     #[test]
-    fn load_initializes_only_missing_profile_paths() {
+    fn load_initializes_only_missing_launch_paths() {
         let directory = tempfile::tempdir().unwrap();
         let entry = directory.path().join("project.ncl");
         fs::write(&entry, "{}").unwrap();
@@ -1176,9 +1176,9 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let profile = config.load().unwrap().to_string();
+        let values_source = config.load().unwrap().to_string();
         assert_eq!(
-            config.evaluate(&profile).err().unwrap(),
+            config.evaluate(&values_source).err().unwrap(),
             "Editable dictionary at `settings.files`",
         );
         fs::write(
@@ -1192,7 +1192,7 @@ mod tests {
         .unwrap();
         assert!(
             config
-                .evaluate(&profile)
+                .evaluate(&values_source)
                 .err()
                 .unwrap()
                 .contains("Invalid array element default for `ports`"),
@@ -1372,7 +1372,7 @@ mod tests {
     }
 
     #[test]
-    fn enum_record_round_trips_sparse_profile() {
+    fn enum_record_round_trips_sparse_definitions() {
         let directory = tempfile::tempdir().unwrap();
         let entry = directory.path().join("config.ncl");
         let example = Path::new(env!("CARGO_MANIFEST_DIR")).join("examples/config.ncl");

@@ -1,6 +1,6 @@
 # Getting Started
 
-Recipes and build profiles are written in [Nickel](https://nickel-lang.org/).
+Recipes and build configurations are written in [Nickel](https://nickel-lang.org/).
 Basic familiarity with the language will help you follow the examples below.
 
 ## Download the recipes
@@ -29,8 +29,8 @@ Create `bobr.ncl` next to it:
 The default goals build the GNOME QEMU image, initrd, and kernel.
 For a quick first run, open `bobr-config ./bobr.ncl` and set `bobr.build.goals`
 to `["gzip_src"]` to fetch one source archive. Press **F2** to save and generate
-and **F10** to exit. You can also generate from the saved profile on the
-command line.
+and **F10** to exit. You can also generate a request from the saved values
+on the command line.
 
 ```sh
 bobr-config --generate ./bobr.ncl

@@ -140,9 +140,9 @@ one or both independent capabilities:
   fs-tree closures, fetching missing fs-files before publishing the imported
   result in the working store.
 
-Configuration enables the mapping and content-source capabilities explicitly;
-neither implies the other. Profile syntax may combine both capabilities in one
-entry, but request lowering separates them again.
+The configuration enables mappings and content independently. A single
+`bobr.providers` entry can enable both. The generated request contains
+one entry per enabled capability in `secondaries.providers`.
 
 The Realizer consults working-store mappings before repository mappings, and
 checks working-store content before secondary content. Providers are consulted
