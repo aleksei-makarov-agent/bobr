@@ -57,7 +57,8 @@ The store's `bobr.ncl` evaluates to a function. Apply
 }
 ```
 
-Both arrays default to empty. Overlays extend the final package set in order.
+Both arrays default to empty. The entry's [overlays](#overlays) run after
+all overlays contributed by modules.
 Each settings module implements `bobr-recipes/config/lib/module.ncl` and
 merges with the built-in modules using Nickel's `&`. For example, a module
 can set a project-specific default for `build.goals`:
@@ -169,7 +170,32 @@ for an external-source example.
 An **overlay** is a function `fun final => fun prev => patch`, where `prev` is
 the package set built so far and `final` is the finished set. Overlays are
 applied in order, and each one's fields replace the matching packages — the same
-idea as Nix overlays. For example, to pin a different `shadow` version:
+idea as Nix overlays.
+
+A configuration module can contribute overlays under a unique name in
+`config.build.overlay_contributions`. The functions can read settings
+from the merged configuration.
+
+```nickel
+let Module = import "bobr-recipes/config/lib/module.ncl" in
+{
+  Schema.use_zstd | Bool | default = false,
+  config.build.overlay_contributions.compression = {
+    order = 100,
+    overlays = [
+      fun final prev => { compressor = if config.use_zstd then prev.zstd else prev.gzip },
+    ],
+  },
+} | Module
+```
+
+Request generation applies contributions in ascending `order` (default
+`100`), breaking ties by contribution name. Each array keeps its original
+order. The name `user` is reserved for the entry's `overlays` array, which
+always runs last. The editor hides `build.overlay_contributions`.
+`bin/bobr-list-pkgs.sh` lists only the base package set.
+
+For example, to pin a different `shadow` version:
 
 ```nickel
 [

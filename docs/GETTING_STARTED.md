@@ -120,7 +120,8 @@ a working Vulkan driver on the host.
 
 ## Build a specific target
 
-List the available targets:
+List the base targets. This command ignores the store configuration and
+any overlays.
 
 ```sh
 bobr-recipes/bin/bobr-list-pkgs.sh
