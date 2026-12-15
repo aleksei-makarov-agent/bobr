@@ -20,6 +20,7 @@ use std::sync::Arc;
 use std::{env, fs, io};
 
 const RUNTIME: &str = include_str!("../runtime.ncl");
+pub(crate) const ENTRY_CONTRACTS: &str = include_str!("../lib/entry.ncl");
 
 pub(crate) type Options = BTreeMap<String, Arc<Node>>;
 
@@ -195,7 +196,8 @@ impl Config {
     fn invocation(&self, profile: &str, expression: &str) -> Result<Program<CacheImpl>, String> {
         let source = format!(
             "let runtime = ({RUNTIME}) in
-             let result = (import {entry}).evaluate ({profile})
+             let entry | ({ENTRY_CONTRACTS}).Entry = import {entry} in
+             let result = entry.evaluate ({profile})
              in {expression}",
             entry = nickel_path(&self.entry)?,
         );
@@ -904,6 +906,38 @@ mod tests {
     use serde_json::{Value, json};
 
     #[test]
+    fn entry_contract_checks_both_sides_of_evaluate() {
+        let directory = tempfile::tempdir().unwrap();
+        let entry = directory.path().join("project.ncl");
+        fs::write(
+            &entry,
+            r#"{
+              evaluate = fun definitions => {
+                label = definitions.meta.work_dir,
+                meta = { work_dir = "/tmp", entry_path = "/tmp/project.ncl" },
+              },
+            }"#,
+        )
+        .unwrap();
+        let config = Config::new(&entry, None).unwrap();
+        let error = config
+            .evaluate(r#"{ meta = { work_dir = "relative", entry_path = "/tmp/project.ncl" } }"#)
+            .err()
+            .unwrap();
+        assert!(error.contains("expected an absolute path"), "{error}");
+
+        fs::write(
+            &entry,
+            r#"{ evaluate = fun _ => {
+              meta = { work_dir = "/tmp", entry_path = "relative" },
+            } }"#,
+        )
+        .unwrap();
+        let error = config.generate_saved().unwrap_err();
+        assert!(error.contains("expected an absolute path"), "{error}");
+    }
+
+    #[test]
     fn generation_sets_execute_permission_only_when_requested() {
         let directory = tempfile::tempdir().unwrap();
         let entry = directory.path().join("project.ncl");
@@ -1034,7 +1068,7 @@ mod tests {
             } in
             let Option = fun T => [| 'None, 'Some T |] in
             let Schema = {
-              meta = { outputs | not_exported, .. },
+              meta,
               settings.hosts | Array String | doc "Additional hosts." | default = ["localhost"],
               settings.peers | Array Peer | default = [],
               settings.matrix | Array (Array Number) | default = [[]],
@@ -1144,14 +1178,15 @@ mod tests {
         fs::write(
             &entry,
             r#"{
-              evaluate = fun _ => {
+              evaluate = fun definitions => definitions & {
                 settings.files | { _ : Dyn } = {},
               },
             }"#,
         )
         .unwrap();
+        let profile = config.load().unwrap().to_string();
         assert_eq!(
-            config.evaluate("{}").err().unwrap(),
+            config.evaluate(&profile).err().unwrap(),
             "Editable dictionary at `settings.files`",
         );
         fs::write(
@@ -1159,7 +1194,7 @@ mod tests {
             r#"
             let Positive = std.contract.from_predicate (fun value => value > 0) in
             {
-              evaluate = fun _ => {
+              evaluate = fun definitions => definitions & {
                 ports | Array { port | Positive | default = 0 } = [],
               },
             }"#,
@@ -1167,7 +1202,7 @@ mod tests {
         .unwrap();
         assert!(
             config
-                .evaluate("{}")
+                .evaluate(&profile)
                 .err()
                 .unwrap()
                 .contains("Invalid array element default for `ports`"),
@@ -1294,13 +1329,14 @@ mod tests {
                 Some(Node::Scalar(scalar)) if scalar.value == EditValue::Number("8443".into()))
         ));
 
-        let options = config.evaluate("{ port = 'Some null }").unwrap();
+        let evaluate = |overrides: &str| config.evaluate(&format!("{definitions} & {overrides}"));
+        let options = evaluate("{ port = 'Some null }").unwrap();
         assert!(matches!(
             options["port"].as_ref(),
             Node::Enum(spec) if matches!(spec.payload.as_deref(),
                 Some(Node::Scalar(scalar)) if scalar.value == EditValue::Number("443".into()))
         ));
-        assert!(config.evaluate("{ port = 'Some 0 }").is_err());
+        assert!(evaluate("{ port = 'Some 0 }").is_err());
 
         let Node::Array(policies) = options["policies"].as_ref() else {
             panic!("expected an array")
@@ -1317,11 +1353,10 @@ mod tests {
             panic!("expected enum choices");
         };
         let initial = choices[0].initial.as_ref().unwrap();
-        let options = config
-            .evaluate(&format!(
-                "{{ policies = [{initial}], mode = 'Nested 'Local }}"
-            ))
-            .unwrap();
+        let options = evaluate(&format!(
+            "{{ policies = [{initial}], mode = 'Nested 'Local }}"
+        ))
+        .unwrap();
         let Node::Array(policies) = options["policies"].as_ref() else {
             panic!("expected an array")
         };
@@ -1339,9 +1374,7 @@ mod tests {
             Some(Node::Enum(nested)) if nested.tag() == "Local"))
         );
 
-        let options = config
-            .evaluate("{ mode = 'Groups ['None, 'Some 14] }")
-            .unwrap();
+        let options = evaluate("{ mode = 'Groups ['None, 'Some 14] }").unwrap();
         assert!(
             matches!(options["mode"].as_ref(), Node::Enum(spec) if matches!(spec.payload.as_deref(),
             Some(Node::Array(array)) if array.children.len() == 2 &&

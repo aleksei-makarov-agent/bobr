@@ -78,6 +78,7 @@ fn generate(config: &Config) -> Result<Vec<PathBuf>, String> {
 fn init_library(directory: &Path) -> Result<(), String> {
     let mut missing = Vec::new();
     for (name, content) in [
+        ("entry.ncl", config::ENTRY_CONTRACTS),
         ("module.ncl", include_str!("../lib/module.ncl")),
         ("meta.ncl", include_str!("../lib/meta.ncl")),
         ("README.txt", include_str!("../lib/README.txt")),

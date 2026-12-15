@@ -112,7 +112,9 @@ try:
 
     outputs = json.loads(nickel("export", f"""
     let runtime = import {literal(str(directory / "runtime.ncl"))} in
-    runtime.plan ((import {literal(entry)}).evaluate {profile_import})
+    let {{ Entry, .. }} = import {literal(str(directory / "lib/entry.ncl"))} in
+    let entry | Entry = import {literal(entry)} in
+    runtime.plan (entry.evaluate {profile_import})
     """))
     files = {}
     for output in outputs:

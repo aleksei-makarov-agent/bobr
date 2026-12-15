@@ -1250,7 +1250,6 @@ mod tests {
                     generated | String | not_exported | default = "internal",
                   } |]
                   | default = 'Fixed { rows = 12 },
-                meta.outputs | not_exported = {},
               } & definitions,
             }
         "#,

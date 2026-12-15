@@ -3,9 +3,8 @@
 A terminal configuration editor and file generator for Nickel projects.
 
 Run `bobr-config --init-lib` in your project directory to create
-`lib/module.ncl`, `lib/meta.ncl`, and `lib/README.txt` from
-the bundled library. The command fills in missing files and reports any
-mismatches before writing.
+`lib/entry.ncl`, `lib/module.ncl`, `lib/meta.ncl`, and `lib/README.txt`.
+The command fills in missing files and reports any mismatches before writing.
 
 Run `bobr-config [--work-dir DIR] project.ncl` to edit a configuration.
 The tree shows full option paths and current values. Select an option to
@@ -48,7 +47,9 @@ ones as `null`.
 
 ## Nickel interface
 
-The entry file exports `evaluate`.
+The entry file exports `evaluate`. Both `bobr-config` and `bobr-config.sh`
+apply the [`Entry` contract](lib/entry.ncl) automatically. Projects can
+implement this interface without importing the module library.
 
 ```text
 evaluate : Definitions -> Config
@@ -58,8 +59,9 @@ Output = { path, format: Format, content, executable? }
 Format = [| 'Text, 'Json, 'Toml |]
 ```
 
-- The configurator passes the profile as `Definitions`. The shared `meta` module
-  requires absolute paths for `meta.work_dir` and `meta.entry_path`.
+- The configurator passes the profile as `Definitions`. Both `Definitions` and
+  the returned `Config` must include absolute paths in `meta.work_dir` and
+  `meta.entry_path`. Both records can contain project-specific fields.
 - The editor reads fields and `| doc "…"` descriptions from the returned configuration.
   It skips fields and branches marked `| not_exported` or with a merge
   priority above the profile's priority of zero, including `| force`.
@@ -83,8 +85,9 @@ Format = [| 'Text, 'Json, 'Toml |]
   inherited argument preserves its current editable fields. Choosing another
   variant replaces the argument. **Reset** removes the entire enumeration
   override so the project supplies the value again.
-- `meta.outputs` holds the named file descriptors to generate. The shared
-  `meta` module defaults it to an empty record and hides it from the editor.
+- `Config.meta.outputs` holds the named file descriptors to generate.
+  The `Meta` contract hides this field from the editor and defaults it to
+  `{}`, so projects that generate no files can omit it.
   The project supplies an absolute `path` for each file. The generator creates
   missing parent directories and evaluates `content` at generation time. Format `'Text`
   writes a string verbatim. Formats `'Json` and `'Toml` serialize the value,
@@ -97,8 +100,9 @@ Format = [| 'Text, 'Json, 'Toml |]
 
 ## Module library
 
-[`lib/module.ncl`](lib/module.ncl) supplies the `Module` contract.
-[`lib/meta.ncl`](lib/meta.ncl) declares the launch paths and `meta.outputs`.
+[`lib/module.ncl`](lib/module.ncl) supplies the general `Module` contract.
+[`lib/meta.ncl`](lib/meta.ncl) uses the `Meta` schema from
+[`lib/entry.ncl`](lib/entry.ncl).
 Each module imports its dependencies, merges them with its own declarations
 using Nickel's `&`, and applies the `Module` contract.
 [`examples/config.ncl`](examples/config.ncl) lists only the root modules
