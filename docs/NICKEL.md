@@ -95,14 +95,14 @@ list of unique host names and positive limits.
 
 ## Secondary providers
 
-`bobr.repositories` lists `'Local` and `'Remote` providers in lookup order.
+`bobr.providers` lists `'Local` and `'Remote` providers in lookup order.
 The default list contains one `'Remote` entry named `public` with both
 `mappings` and `content` enabled. **Add** asks which variant to insert.
 Set the list to `[]` to disable secondary providers.
 
 ```nickel
 {
-  bobr.repositories = [
+  bobr.providers = [
     'Local { store = "../bobr-store.previous" },
     'Remote { name = "public", mappings = false },
   ],

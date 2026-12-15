@@ -79,7 +79,7 @@ bobr-config --generate ./bobr.ncl
 ## Acceptance builds
 
 Set up a new store with [a configuration entry](./GETTING_STARTED.md#configure-a-request).
-For a cold `world` build, set `bobr.repositories` to `[]` or
+For a cold `world` build, set `bobr.providers` to `[]` or
 select providers with `mappings = false`. A new store can reuse prebuilt
 results if its providers supply mappings.
 

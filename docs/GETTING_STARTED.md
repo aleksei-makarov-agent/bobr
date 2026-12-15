@@ -56,7 +56,7 @@ Select the console image and read prebuilt objects from the public repository:
 {
   bobr.build.goals = ["qemu_image", "initrd", "linux_bzimage"],
   bobr.qemu = 'plain,
-  bobr.repositories = ['Remote { name = "public" }],
+  bobr.providers = ['Remote { name = "public" }],
 }
 ```
 
@@ -159,7 +159,7 @@ values in the new store, substituting the name of the previous directory:
 ```nickel
 {
   bobr.build.goals = ["gzip"],
-  bobr.repositories = ['Local { store = "../bobr-store" }],
+  bobr.providers = ['Local { store = "../bobr-store" }],
 }
 ```
 
@@ -456,7 +456,7 @@ Set up a new store with its own `bobr.ncl` and `bobr-recipes`. Choose the
 ```nickel
 {
   bobr.build.goals = ["world"],
-  bobr.repositories = ['Remote { name = "public", mappings = false }],
+  bobr.providers = ['Remote { name = "public", mappings = false }],
 }
 ```
 
@@ -478,7 +478,7 @@ builds all shipped images and host bundles.
 ## Build world without secondary stores
 
 For a fresh build using upstream sources and local recipe files, set
-`bobr.build.goals` to `["world"]` and `bobr.repositories` to `[]`
+`bobr.build.goals` to `["world"]` and `bobr.providers` to `[]`
 in a new store.
 Run the same generate and build commands. Subsequent runs reuse results in
 that store.
