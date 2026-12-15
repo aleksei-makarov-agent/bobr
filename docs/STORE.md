@@ -141,7 +141,7 @@ one or both independent capabilities:
   result in the working store.
 
 The configuration enables mappings and content independently. A single
-`bobr.providers` entry can enable both. The generated request contains
+`build.providers` entry can enable both. The generated request contains
 one entry per enabled capability in `secondaries.providers`.
 
 The Realizer consults working-store mappings before repository mappings, and

@@ -60,47 +60,48 @@ The store's `bobr.ncl` evaluates to a function. Apply
 Both arrays default to empty. Overlays extend the final package set in order.
 Each settings module implements `bobr-recipes/config/lib/module.ncl` and
 merges with the built-in modules using Nickel's `&`. For example, a module
-can set a project-specific default for `bobr.build.goals`:
+can set a project-specific default for `build.goals`:
 
 ```nickel
 let Module = import "bobr-recipes/config/lib/module.ncl" in
 {
-  config.bobr.build.goals | priority -50 = ["world"],
+  config.build.goals | priority -50 = ["world"],
 } | Module
 ```
 
 The function receives the record from `bobr.values.ncl` and returns the merged
 configuration. The `meta` section holds the launch paths and file descriptors
-in `meta.outputs`. Build, repository, and QEMU settings live under `bobr`.
+in `meta.outputs`. Build settings live under `build`. Select the QEMU image
+with `qemu` and configure repositories with `build.providers`.
 The configuration generates `request.json` from the ordered package-set
-attributes in `bobr.build.goals` and writes `run-qemu.sh`. The
+attributes in `build.goals` and writes `run-qemu.sh`. The
 `to_request_goals` function in `recipe-lib.ncl` lowers the shared recipe graph
 for the [request](./REQUEST.md). Bobr allocates a run when it executes the request.
 See [Getting Started](./GETTING_STARTED.md#configure-a-request) for the commands.
 
-Set `bobr.build.progress` to `'Auto` for automatic sizing, `'Summary` for the
+Set `build.progress` to `'Auto` for automatic sizing, `'Summary` for the
 status lines only, or a variant such as `'Fixed 5` to set the maximum number
 of activity rows.
 
-Set host-specific acquisition limits in `bobr.build.limits.per_host` as a
+Set host-specific acquisition limits in `build.limits.per_host` as a
 list of unique host names and positive limits.
 
 ```nickel
 {
-  bobr.build.limits.per_host = [{ host = "gitlab.freedesktop.org", limit = 2 }],
+  build.limits.per_host = [{ host = "gitlab.freedesktop.org", limit = 2 }],
 }
 ```
 
 ## Secondary providers
 
-`bobr.providers` lists `'Local` and `'Remote` providers in lookup order.
+`build.providers` lists `'Local` and `'Remote` providers in lookup order.
 The default list contains one `'Remote` entry named `public` with both
 `mappings` and `content` enabled. **Add** asks which variant to insert.
 Set the list to `[]` to disable secondary providers.
 
 ```nickel
 {
-  bobr.providers = [
+  build.providers = [
     'Local { store = "../bobr-store.previous" },
     'Remote { name = "public", mappings = false },
   ],
@@ -120,7 +121,7 @@ to copy content into separate inodes. The request names local providers as
 `config/public.ncl` and `config/potato.ncl` register the built-in remotes
 using records from `config/remotes/`. That directory also contains the
 `Remote` contract in `remote.ncl`. To register another remote, pass its
-record to `register_remote` from `config/repositories.ncl` and include the
+record to `mk_remote_module` from `config/repositories-lib.ncl` and include the
 resulting module. Use `import "file.pem" as 'Text` to read public keys and
 an optional CA bundle for `trusted_keys_pem` and `ca_bundle_pem`.
 Bobr stores repository metadata in `repository-cache/`.

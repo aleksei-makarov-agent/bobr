@@ -27,7 +27,7 @@ Create `bobr.ncl` next to it:
 ```
 
 The default goals build the GNOME QEMU image, initrd, and kernel.
-For a quick first run, open `bobr-config ./bobr.ncl` and set `bobr.build.goals`
+For a quick first run, open `bobr-config ./bobr.ncl` and set `build.goals`
 to `["gzip_src"]` to fetch one source archive. Press **F2** to save and generate
 and **F10** to exit. You can also generate a request from the saved values
 on the command line.
@@ -39,7 +39,7 @@ bobr ./request.json
 
 `bobr-config` saves values in `bobr.values.ncl`, alongside `bobr.ncl`. Its working
 directory defaults to the current directory and identifies the store. Set
-`bobr.build.goals` to an ordered array of package-set attributes. Bobr puts
+`build.goals` to an ordered array of package-set attributes. Bobr puts
 the latest run's logs under `logs/latest`. You can reuse the same request for
 subsequent runs.
 
@@ -52,9 +52,9 @@ Select the console image and read prebuilt objects from the public repository:
 
 ```nickel
 {
-  bobr.build.goals = ["qemu_image", "initrd", "linux_bzimage"],
-  bobr.qemu = 'plain,
-  bobr.providers = ['Remote { name = "public" }],
+  build.goals = ["qemu_image", "initrd", "linux_bzimage"],
+  qemu = 'plain,
+  build.providers = ['Remote { name = "public" }],
 }
 ```
 
@@ -81,13 +81,13 @@ explicitly, use these values.
 
 ```nickel
 {
-  bobr.build.goals = ["qemu_gnome_image", "initrd", "linux_bzimage"],
-  bobr.qemu = 'gnome,
+  build.goals = ["qemu_gnome_image", "initrd", "linux_bzimage"],
+  qemu = 'gnome,
 }
 ```
 
 For a minimal Wayland session with Weston, use `qemu_weston_image` in the goals
-and set `bobr.qemu` to `'weston`.
+and set `qemu` to `'weston`.
 
 Generate, build, and run `./run-qemu.sh` as before. The session opens in
 a window. Host QEMU needs SDL/OpenGL and virtio GPU with Venus, and the host
@@ -104,7 +104,7 @@ packages a program with its runtime dependencies. Host bundles are still a proof
 of concept, but `host_bundle_qemu` includes QEMU and the boot images, so no host
 QEMU installation is needed. Access to `/dev/kvm` is still required.
 
-Set `bobr.build.goals` to `["host_bundle_qemu"]`, then build and run from the store:
+Set `build.goals` to `["host_bundle_qemu"]`, then build and run from the store:
 
 ```sh
 bobr-config --generate ./bobr.ncl
@@ -126,7 +126,7 @@ List the available targets:
 bobr-recipes/bin/bobr-list-pkgs.sh
 ```
 
-Set `bobr.build.goals` to `["gzip"]`, then generate the request and build:
+Set `build.goals` to `["gzip"]`, then generate the request and build:
 
 ```sh
 bobr-config --generate ./bobr.ncl
@@ -139,7 +139,7 @@ Inspect its filesystem-tree manifest:
 cat object-refs/gzip-1.14
 ```
 
-The list shows the attribute used by `bobr.build.goals` and the recipe name used in
+The list shows the attribute used by `build.goals` and the recipe name used in
 `object-refs/`.
 
 The manifest lists paths, file metadata, and content hashes. Regular file contents
@@ -156,8 +156,8 @@ values in the new store, substituting the name of the previous directory:
 
 ```nickel
 {
-  bobr.build.goals = ["gzip"],
-  bobr.providers = ['Local { store = "../bobr-store" }],
+  build.goals = ["gzip"],
+  build.providers = ['Local { store = "../bobr-store" }],
 }
 ```
 
@@ -211,7 +211,7 @@ In `bobr.ncl`, pass the overlay to `config.ncl`:
 }
 ```
 
-Set `bobr.build.goals` to `["greeting"]`. Build the new target and read the
+Set `build.goals` to `["greeting"]`. Build the new target and read the
 resulting file:
 
 ```sh
@@ -254,7 +254,7 @@ greeting_tree = {
 assigning root ownership and file mode `0644`. `final.greeting` refers to the
 recipe from the final overlaid set.
 
-Set `bobr.build.goals` to `["greeting_tree"]`, then build and inspect the manifest:
+Set `build.goals` to `["greeting_tree"]`, then build and inspect the manifest:
 
 ```sh
 bobr-config --generate ./bobr.ncl
@@ -334,7 +334,7 @@ fun pkgs => {
 ```
 
 Add `hello = (import "./hello.ncl") final,` to the record returned by
-`overlay.ncl` and set `bobr.build.goals` to `["hello"]`.
+`overlay.ncl` and set `build.goals` to `["hello"]`.
 
 Build, inspect the stored sources, and read the resulting fs-tree manifest:
 
@@ -424,8 +424,8 @@ qemu_rootfs = prev.qemu_rootfs & {
 
 This adds `hello` and its runtime dependencies to the image’s root filesystem.
 
-Set `bobr.build.goals` to `["qemu_image", "initrd", "linux_bzimage"]` and
-`bobr.qemu` to `'plain`. Rebuild the image and boot:
+Set `build.goals` to `["qemu_image", "initrd", "linux_bzimage"]` and
+`qemu` to `'plain`. Rebuild the image and boot:
 
 ```sh
 bobr-config --generate ./bobr.ncl
@@ -451,8 +451,8 @@ Set up a new store with its own `bobr.ncl` and `bobr-recipes`. Choose the
 
 ```nickel
 {
-  bobr.build.goals = ["world"],
-  bobr.providers = ['Remote { name = "public", mappings = false }],
+  build.goals = ["world"],
+  build.providers = ['Remote { name = "public", mappings = false }],
 }
 ```
 
@@ -474,7 +474,7 @@ builds all shipped images and host bundles.
 ## Build world without secondary stores
 
 For a fresh build using upstream sources and local recipe files, set
-`bobr.build.goals` to `["world"]` and `bobr.providers` to `[]`
+`build.goals` to `["world"]` and `build.providers` to `[]`
 in a new store.
 Run the same generate and build commands. Subsequent runs reuse results in
 that store.

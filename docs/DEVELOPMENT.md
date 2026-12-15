@@ -79,18 +79,18 @@ bobr-config --generate ./bobr.ncl
 ## Acceptance builds
 
 Set up a new store with [a configuration entry](./GETTING_STARTED.md#configure-a-request).
-For a cold `world` build, set `bobr.providers` to `[]` or
+For a cold `world` build, set `build.providers` to `[]` or
 select providers with `mappings = false`. A new store can reuse prebuilt
 results if its providers supply mappings.
 
-Set `bobr.build.goals` to `["world"]`, then generate and build:
+Set `build.goals` to `["world"]`, then generate and build:
 
 ```sh
 bobr-config --generate ./bobr.ncl
 bobr ./request.json
 ```
 
-Set `bobr.build.goals` to `["test_all"]` and run the same commands to build the
+Set `build.goals` to `["test_all"]` and run the same commands to build the
 acceptance recipes in that store.
 
 `world` builds the shipped images and host bundles; `test_all` runs the separate
