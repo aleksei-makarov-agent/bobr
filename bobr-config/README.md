@@ -28,12 +28,12 @@ the configurator creates the values file if needed. It fills in a missing
 `meta.work_dir` with the absolute path of the directory specified by
 `--work-dir` or, by default, the launch directory.
 
-See [`examples/config.ncl`](examples/config.ncl) for a complete example.
+See [`examples/config.ncl`][config-example] for a complete example.
 
 ## Nickel interface
 
 The entry file evaluates to a function. The configurator applies the
-[`Entry` contract](lib/entry.ncl) automatically.
+[`Entry` contract][entry-contract] automatically.
 
 ```text
 Entry = Definitions -> Config
@@ -65,9 +65,14 @@ files whose paths disappear from `meta.outputs`.
 
 ## Module library
 
-The optional [`Module` contract](lib/module.ncl) checks each module's
-`config` against its `Schema`. [`lib/meta.ncl`](lib/meta.ncl) declares
+The optional [`Module` contract][module-contract] checks each module's
+`config` against its `Schema`. [`lib/meta.ncl`][meta-module] declares
 `Schema.meta`. The entry file merges modules and `{ config = definitions }`
 with Nickel's `&` and returns the merged `config`. Modules can read each
 other's settings through `config` and contribute files under
 `config.meta.outputs.<name>`.
+
+[config-example]: examples/config.ncl
+[entry-contract]: lib/entry.ncl
+[module-contract]: lib/module.ncl
+[meta-module]: lib/meta.ncl

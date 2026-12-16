@@ -48,7 +48,7 @@ values that override the configuration defaults.
 goals build a GNOME QEMU image, initrd, and kernel. For a quick first run,
 `gzip_src` fetches a single source archive.
 
-Generate the request and run Bobr.
+Use [`bobr-config`](./BOBR_CONFIG.md) to generate `request.json`, then run Bobr.
 
 ```sh
 bobr-config --generate ./bobr.ncl

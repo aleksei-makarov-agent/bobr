@@ -8,6 +8,7 @@
 - [Filesystem trees](FS_TREE.md)
 - [Request](REQUEST.md)
 - [Recipes in Nickel](NICKEL.md)
+- [bobr-config](BOBR_CONFIG.md)
 - [HostBundle](HOST_BUNDLE.md)
 - [Store](STORE.md)
 - [Remote repositories](REMOTE_REPOSITORY/OVERVIEW.md)

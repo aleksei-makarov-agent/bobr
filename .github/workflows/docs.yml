@@ -5,6 +5,7 @@ on:
     branches: [master]
     paths:
       - 'README.md'
+      - 'bobr-config/README.md'
       - 'docs/**'
       - 'book.toml'
       - '.github/workflows/docs.yml'

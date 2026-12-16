@@ -7,7 +7,7 @@ src = "docs"
 
 [build]
 build-dir = "book"
-extra-watch-dirs = ["README.md"]
+extra-watch-dirs = ["README.md", "bobr-config/README.md"]
 
 [output.html]
 site-url = "/"

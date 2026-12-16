@@ -29,46 +29,50 @@
    build/runtime dependencies, split outputs, and synthetic builders that expand
    into a request.
 
-7. [HostBundle](./HOST_BUNDLE.md)
+7. [bobr-config](./BOBR_CONFIG.md)
+   Edit configuration values in the terminal, generate files, and define a
+   configuration interface for a Nickel project.
+
+8. [HostBundle](./HOST_BUNDLE.md)
    Building verified, relocatable host-side application directories: payloads,
    launchers, wrappers, typed environment, startup verification, and runtime
    behavior.
 
-8. [Store](./STORE.md)
+9. [Store](./STORE.md)
    Content-addressed store, build identity, reuse mappings, and name refs.
 
-9. [Remote repositories](./REMOTE_REPOSITORY/OVERVIEW.md)
-   Publishing complete stores as authenticated content-addressed caches:
-   signed masters, immutable indexes and content, slot retention, the
-   `bobr-repo` administration workflow, and garbage collection.
+10. [Remote repositories](./REMOTE_REPOSITORY/OVERVIEW.md)
+    Publishing complete stores as authenticated content-addressed caches:
+    signed masters, immutable indexes and content, slot retention, the
+    `bobr-repo` administration workflow, and garbage collection.
 
-   - [`bobr-repo` command-line utility](./REMOTE_REPOSITORY/CLI.md)
-   - [Self-hosting with VersityGW](./REMOTE_REPOSITORY/SERVER.md)
-   - [Repository master](./REMOTE_REPOSITORY/MASTER.md)
-   - [Ordinary objects](./REMOTE_REPOSITORY/OBJECT.md)
-   - [Filesystem files](./REMOTE_REPOSITORY/FS_FILE.md)
-   - [Directory tar profile](./REMOTE_REPOSITORY/TAR.md)
+    - [`bobr-repo` command-line utility](./REMOTE_REPOSITORY/CLI.md)
+    - [Self-hosting with VersityGW](./REMOTE_REPOSITORY/SERVER.md)
+    - [Repository master](./REMOTE_REPOSITORY/MASTER.md)
+    - [Ordinary objects](./REMOTE_REPOSITORY/OBJECT.md)
+    - [Filesystem files](./REMOTE_REPOSITORY/FS_FILE.md)
+    - [Directory tar profile](./REMOTE_REPOSITORY/TAR.md)
 
-10. [Build logging](./LOGGING.md)
-   Logging channels, store-log layout, the structured event record, the closed
-   `status` vocabulary, and the format guarantees.
+11. [Build logging](./LOGGING.md)
+    Logging channels, store-log layout, the structured event record, the closed
+    `status` vocabulary, and the format guarantees.
 
-11. [Filesystem Object Hashing](./FSOBJ_HASH.md)
-   Structural hashing rules shared by filesystem paths and tar archives.
+12. [Filesystem Object Hashing](./FSOBJ_HASH.md)
+    Structural hashing rules shared by filesystem paths and tar archives.
 
-12. [fs-tree Manifest](./FS_TREE_MANIFEST.md)
-   Canonical manifest format for manifest-addressed fs-tree artifacts.
+13. [fs-tree Manifest](./FS_TREE_MANIFEST.md)
+    Canonical manifest format for manifest-addressed fs-tree artifacts.
 
-13. [Development](./DEVELOPMENT.md)
-   Working on bobr rather than with it: building from a source checkout, and
-   rebuilding the world into a fresh store.
+14. [Development](./DEVELOPMENT.md)
+    Working on bobr rather than with it: building from a source checkout, and
+    rebuilding the world into a fresh store.
 
-14. [Scheduler](./SCHEDULER.md)
-   Demand-driven DAG realization, exact and reuse resolution, Source
+15. [Scheduler](./SCHEDULER.md)
+    Demand-driven DAG realization, exact and reuse resolution, Source
     acquisition, builder execution, concurrency limits, and cancellation.
 
-15. [Third-party code in bobr-config](./THIRD_PARTY.md)
-   Dependency licenses, source archives, and instructions for rebuilding the editor.
+16. [Third-party code in bobr-config](./THIRD_PARTY.md)
+    Dependency licenses, source archives, and instructions for rebuilding the editor.
 
-16. [TODO](./TODO.md)
-   Major planned improvements.
+17. [TODO](./TODO.md)
+    Major planned improvements.
