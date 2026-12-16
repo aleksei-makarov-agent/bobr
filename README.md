@@ -21,8 +21,8 @@ The published installer runs on x86-64 Linux.
 curl -fsSL https://bobr.build/install.sh | bash
 ```
 
-Then follow [Build and boot a QEMU
-system](https://bobr.build/GETTING_STARTED.html#build-and-boot-a-qemu-system).
+Follow [Getting Started](https://bobr.build/GETTING_STARTED.html) to set up
+a store, download the recipes, and boot a QEMU system.
 With the public repository of prebuilt objects, the initial download normally
 takes about 1–2 minutes, depending on the connection.
 

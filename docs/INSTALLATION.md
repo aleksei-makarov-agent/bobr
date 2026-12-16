@@ -59,10 +59,13 @@ For a custom destination, use that directory and its `bobr-doc/` subdirectory.
 ## Build requirements
 
 - An x86-64 Linux host with Internet access and kernel OverlayFS support.
-- Bash, `curl`, `tar`, `xz`, `awk`, `sed`, `jq`,
-  [Nickel](https://nickel-lang.org/), GNU coreutils, and GNU findutils on `PATH`.
+- Bash, `curl`, `tar`, `xz`, `awk`, `sed`, GNU coreutils, and GNU findutils on `PATH`.
 - A writable filesystem supporting hardlinks, Unix ownership/permissions, and
   extended attributes (xattrs).
+
+`bobr-config` includes a Nickel interpreter. Listing targets with
+`bobr-recipes/bin/bobr-list-pkgs.sh` requires the standalone
+[Nickel CLI](https://nickel-lang.org/).
 
 Builds normally run as a regular user. This requires permitted unprivileged
 user namespaces and sandbox mounts, `newuidmap` and `newgidmap` on `PATH` with

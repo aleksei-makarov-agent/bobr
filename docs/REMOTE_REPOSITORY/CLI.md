@@ -566,9 +566,7 @@ A definitive S3 `NoSuchBucket` is also a successful typed result:
 {"state":"missing","current_slots":0,"active_slot":null}
 ```
 
-The publication wrapper decides whether `missing` permits bucket creation.
-Authorization failures, TLS failures, timeouts, and other ambiguous errors are
-not converted to `missing`.
+Authorization failures, TLS failures, and timeouts remain errors.
 
 The JSON result additionally reports:
 

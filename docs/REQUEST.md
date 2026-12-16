@@ -227,16 +227,9 @@ A recipe for the `Source` builder has this shape:
 - `name` — a human-facing name for the result
 - `tag` — must be `"Source"`
 - `object_hash` — the `ObjectHash` this source must produce
-- `origin` — how to obtain the object this recipe describes; defined below
-
-A recipe for the `Source` builder may also omit `origin`. Then its object must
-already be available from the working store or a configured content provider
-under its `object_hash`; if it is not, the source fails.
-
-An origin is the ordinary case in current `bobr-recipes`: unified `bobr`
-acquires missing Source content lazily while realizing the same DAG. Omitting
-it is useful for explicitly offline requests and requires the object to be
-available from the working store or configured content providers.
+- `origin` — optional [instructions for obtaining the object](#origins).
+  If omitted, Bobr must find the object by `object_hash` in the working store
+  or obtain it from a configured content provider.
 
 A recipe for any other builder has this shape:
 

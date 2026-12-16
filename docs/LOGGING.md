@@ -96,7 +96,7 @@ output never emit terminal control sequences.
 ```text
 <logs>/
   events.jsonl                         run-level event log (the full audit log)
-  index.jsonl                          workspace allocation index
+  index.jsonl                          created on the first workspace allocation
   <serial>-<tag>[-<name>]/             one directory per built/materialized subject
     meta.json                          subject identity and paths
     raw/                               raw logs (for example, step stdout/stderr)
@@ -124,13 +124,12 @@ producer can neither forge nor omit envelope fields.
   "subject_seq": 3,                  // monotonic per bound subject; optional
   "ts": "2026-06-23T21:21:51.229Z",  // UTC, RFC3339, milliseconds, always 'Z'
   "level": "info",                   // info | warn | error
-  "status": "done",                  // closed lifecycle enum (see below)
+  "status": "running",               // closed lifecycle enum (see below)
   "op": "sandbox-step",              // optional, free-form builder operation
   "subject": {                       // optional identity, even without a workspace
     "tag": "Sandbox",
     "name": "qemu-image",
-    "build_key": "<full build key>",
-    "object_hash": "<full object hash>"   // optional, when an object identity is known
+    "build_key": "<full build key>"
   },
   "message": "finished step 2/4: build (183 ms)",
   "details": {                       // optional
@@ -200,7 +199,7 @@ subject events. Beyond the fanned-out subject events it carries:
   Each provider records its name, capability, and backend kind: local backends
   include the canonical store path and content transfer mode, remote backends
   the master URL. Signing-key contents, credentials, and authorization headers
-  are not included; there is no legacy `trusted` flag;
+  are not included;
 - `cache-hit`: one per subject served from a reusable object during realization
   (carries the subject identity and `object_hash`), including reuse discovered
   within the current run. A fully exact-cached run records only the resolved
@@ -232,11 +231,12 @@ carries the aggregate `content_providers`, `content_outcomes`, `files`, `bytes`,
 manifest and its fs-files come from different repositories or use different
 transports.
 
-Sandbox steps emit `sandbox-step` events when a step starts, finishes, or
-fails. Their details include the zero-based step index, total count, name,
-execution identity, and, for terminal step events, duration and raw stdout and
-stderr paths. A cancelled sandbox can therefore end with `StepStarted` followed
-by the builder's `cancelled` event; no separate success report is written.
+Sandbox steps emit `sandbox-step` events with `status = "running"` when a
+step starts, finishes, or fails. Each event includes the zero-based step
+index, total step count, name, and execution identity. Completion and failure
+events also include the duration and paths to raw stdout and stderr logs.
+If the sandbox is cancelled, the builder's `cancelled` event can follow
+`StepStarted` without a separate step completion event.
 
 ### Remote network events
 

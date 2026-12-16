@@ -3,8 +3,9 @@
 Writing a [request](./REQUEST.md) by hand is tedious: a real target pulls in
 hundreds of packages — each a source plus a build recipe — all wired together by
 node id. Recipes are instead written in [Nickel](https://nickel-lang.org/), a
-typed configuration language, and lowered to a request. The **bobr-recipes**
-repository is a worked example: a Nickel program that builds a whole Linux root
+typed configuration language, and lowered to a request. The
+[bobr-recipes](https://github.com/aleksey-makarov/bobr-recipes) repository
+is a worked example: a Nickel program that builds a whole Linux root
 filesystem from source, starting from an OCI base image, bootstrapping a
 self-hosted toolchain, and composing the result into root filesystems and disk
 images.
@@ -127,6 +128,11 @@ resulting module. Use `import "file.pem" as 'Text` to read public keys and
 an optional CA bundle for `trusted_keys_pem` and `ca_bundle_pem`.
 Bobr stores repository metadata in `repository-cache/`.
 See [Request](./REQUEST.md#secondary-providers) for the normalized wire format.
+
+Set `mk_script = true` on a `'Remote` entry in `build.providers` to generate
+an executable `repo-<name>.sh` in the store. The script runs `bobr-repo`
+with the repository's connection and trust settings. This option defaults
+to `false` and does not affect the build request.
 
 ## Local sources
 

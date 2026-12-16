@@ -292,15 +292,10 @@ collection are separate mechanisms described in
 
 ## Logging
 
-Each run writes:
-
-- one run-level structured event log under `<logs>/events.jsonl`
-- one workspace index under `<logs>/index.jsonl`
-- per-subject metadata and raw logs under
-  `<logs>/<00000000>-<tag>[-<name>]/`
-
-Older stores may also contain `context.json` and `recipe-catalog.json` from the
-legacy build driver.
+Each run writes `events.jsonl` in `logs/<run-id>/`. Bobr creates
+`index.jsonl` in the same directory when it allocates the first workspace.
+A run served entirely from cache has no workspace index or per-subject
+log directories.
 
 Bobr derives the run ID from the UTC timestamp `<YYMMDDhhmmss>` and appends
 `.001`, `.002`, and so on when a name is taken. It updates `logs/latest` after

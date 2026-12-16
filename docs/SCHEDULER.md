@@ -65,12 +65,14 @@ explicitly configured repository is therefore not an optional cache hint: an
 absent or malformed local store is a request error even when the goal is
 already complete locally.
 
-Remote setup loads pinned public keys and optional CA configuration without
-fetching the repository. The first use authenticates the master and freezes
-one snapshot shared by that backend's capabilities for the run. Build/reuse
-indexes and object/fs-file lists are loaded lazily when needed. A complete
-working-store hit can therefore avoid all remote requests, though invalid
-local key or CA files still fail setup. See
+During setup, Bobr validates the pinned public keys (`trusted_keys_pem`) and
+optional CA certificates (`ca_bundle_pem`) embedded in the request. Invalid
+PEM data fails setup even when all goals are available locally.
+
+Bobr contacts a remote repository only when needed. On first use, it
+authenticates the master and freezes one snapshot shared by that backend's
+capabilities for the run. Build/reuse indexes and object/fs-file lists are
+loaded lazily. See
 [Store](./STORE.md#secondary-provider-capabilities).
 
 ## Graph planning
