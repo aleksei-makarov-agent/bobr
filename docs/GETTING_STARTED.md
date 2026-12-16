@@ -5,9 +5,16 @@ Basic familiarity with the language will help you follow the examples below.
 
 ## Download the recipes
 
-In your working directory, download the
+Create a directory for the Bobr store and use it as your working directory.
+
+```sh
+mkdir ~/bobr-store
+cd ~/bobr-store
+```
+
+Download the
 [bobr-recipes](https://github.com/aleksey-makarov/bobr-recipes) release matching
-your installed Bobr:
+your installed version of Bobr.
 
 ```sh
 BOBR_VERSION="$(bobr --version | awk '{print $2}')"
@@ -18,43 +25,56 @@ mv "bobr-recipes-${BOBR_VERSION}" bobr-recipes
 
 ## Configure a request
 
-Use the store itself as the working directory. Check out the recipes there
-under the name `bobr-recipes`, or create a symbolic link with that name.
-Create `bobr.ncl` next to it:
+The store must contain the recipe collection under the name `bobr-recipes`,
+either as a directory or a symbolic link.
+
+Create `bobr.ncl` in the store. This is the configuration entry point.
+It imports the configuration supplied by `bobr-recipes`.
 
 ```nickel
 (import "bobr-recipes/config.ncl") {}
 ```
 
-The default goals build the GNOME QEMU image, initrd, and kernel.
-For a quick first run, open `bobr-config ./bobr.ncl` and set `build.goals`
-to `["gzip_src"]` to fetch one source archive. Press **F2** to save and generate
-and **F10** to exit. You can also generate a request from the saved values
-on the command line.
+Create `bobr.values.ncl` alongside it. This file contains user-defined
+values that override the configuration defaults.
+
+```nickel
+{
+  build.goals = ["gzip_src"],
+}
+```
+
+`build.goals` is an ordered array of package-set attributes. The default
+goals build a GNOME QEMU image, initrd, and kernel. For a quick first run,
+`gzip_src` fetches a single source archive.
+
+Generate the request and run Bobr.
 
 ```sh
 bobr-config --generate ./bobr.ncl
 bobr ./request.json
 ```
 
-`bobr-config` saves values in `bobr.values.ncl`, alongside `bobr.ncl`. Its working
-directory defaults to the current directory and identifies the store. Set
-`build.goals` to an ordered array of package-set attributes. Bobr puts
-the latest run's logs under `logs/latest`. You can reuse the same request for
-subsequent runs.
+Bobr puts the latest run's logs under `logs/latest`. You can reuse the
+same request for subsequent runs.
 
-Enter the values below in the editor or add the fields to the record in
-`bobr.values.ncl`. Keep the `meta` fields initialized by `bobr-config`.
+For the examples below, edit `bobr.values.ncl` and regenerate the request
+after each change. Alternatively, use the interactive configuration editor.
+
+```sh
+bobr-config ./bobr.ncl
+```
+
+Press **F2** to save and generate, and **F10** to exit.
 
 ## Build and boot a QEMU system
 
-Select the console image and read prebuilt objects from the public repository:
+Select the console image.
 
 ```nickel
 {
   build.goals = ["qemu_image", "initrd", "linux_bzimage"],
   qemu = 'plain,
-  build.providers = ['Remote { name = "public" }],
 }
 ```
 
@@ -120,8 +140,7 @@ a working Vulkan driver on the host.
 
 ## Build a specific target
 
-List the base targets. This command ignores the store configuration and
-any overlays.
+List the base targets.
 
 ```sh
 bobr-recipes/bin/bobr-list-pkgs.sh
@@ -151,26 +170,69 @@ For details, see [Filesystem trees](./FS_TREE.md).
 
 ## Reuse results from another local store
 
-Set up a second store beside the store where you built `gzip`. Create
-`bobr.ncl` and link to the same `bobr-recipes` checkout there. Set the following
-values in the new store, substituting the name of the previous directory:
+You can reuse the `gzip` result from `~/bobr-store` in another store
+without rebuilding it or downloading it from a remote repository.
+
+Create a new store next to the first one.
+
+```sh
+mkdir ~/bobr-store-2
+cd ~/bobr-store-2
+```
+
+Link to the recipes and copy the configuration entry point from the first
+store.
+
+```sh
+ln -s ../bobr-store/bobr-recipes
+cp ../bobr-store/bobr.ncl .
+```
+
+Create `bobr.values.ncl` in the new store.
 
 ```nickel
 {
   build.goals = ["gzip"],
-  build.providers = ['Local { store = "../bobr-store" }],
+  build.providers = [
+    'Local { store = "../bobr-store" },
+  ],
 }
 ```
+
+The `store` path can be absolute or relative to the new store.
+This configuration uses the first store as its only source of prebuilt
+objects.
+
+Generate the request and run Bobr.
 
 ```sh
 bobr-config --generate ./bobr.ncl
 bobr ./request.json
 ```
 
-Bobr finds the build mapping in the previous store and imports the result.
-The default transfer mode is `hardlink`, which requires both stores to be on
-the same filesystem. Set `transfer = "copy"` to transfer content across
-filesystems.
+Bobr imports the existing build result from `~/bobr-store`.
+
+By default, Bobr uses hard links to share files between stores. This
+requires both stores to reside on the same filesystem. To copy files
+instead, replace the `build.providers` field in the new store's
+`bobr.values.ncl` and regenerate the request before running Bobr.
+
+```nickel
+build.providers = [
+  'Local { store = "../bobr-store", transfer = "copy" },
+],
+```
+
+Before continuing, remove the entire `build.providers` field from
+`~/bobr-store-2/bobr.values.ncl`. This restores the default configuration,
+which uses the `public` repository for prebuilt objects. Setting
+`build.providers = []` would disable all providers.
+
+Regenerate the request to apply the change.
+
+```sh
+bobr-config --generate ./bobr.ncl
+```
 
 ## Add a recipe with an overlay
 
@@ -212,8 +274,8 @@ In `bobr.ncl`, pass the overlay to `config.ncl`:
 }
 ```
 
-Set `build.goals` to `["greeting"]`. Build the new target and read the
-resulting file:
+In `bobr.values.ncl`, set `build.goals` to `["greeting"]`. Build the new
+target and read the resulting file.
 
 ```sh
 bobr-config --generate ./bobr.ncl
@@ -221,7 +283,9 @@ bobr ./request.json
 cat object-refs/greeting/etc/greeting.txt
 ```
 
-Change `text` in the overlay and build again to update the file.
+Change `text` in `overlay.ncl`. Bobr reads the recipe from `request.json`,
+so run `bobr-config --generate ./bobr.ncl` again to include your change.
+Then run `bobr ./request.json` to rebuild the file.
 
 ## Import a file into an fs-tree
 
@@ -255,7 +319,8 @@ greeting_tree = {
 assigning root ownership and file mode `0644`. `final.greeting` refers to the
 recipe from the final overlaid set.
 
-Set `build.goals` to `["greeting_tree"]`, then build and inspect the manifest:
+In `bobr.values.ncl`, set `build.goals` to `["greeting_tree"]`. Regenerate
+the request, build the target, and inspect the manifest.
 
 ```sh
 bobr-config --generate ./bobr.ncl
@@ -334,10 +399,17 @@ fun pkgs => {
 }
 ```
 
-Add `hello = (import "./hello.ncl") final,` to the record returned by
-`overlay.ncl` and set `build.goals` to `["hello"]`.
+In `overlay.ncl`, insert the following line immediately after
+`fun final => fun prev => {`. Keep the existing recipes.
 
-Build, inspect the stored sources, and read the resulting fs-tree manifest:
+```nickel
+  hello = (import "./hello.ncl") final,
+```
+
+In `bobr.values.ncl`, set `build.goals` to `["hello"]`.
+
+Regenerate the request, build `hello`, inspect the stored sources, and
+read the resulting fs-tree manifest.
 
 ```sh
 bobr-config --generate ./bobr.ncl
@@ -425,8 +497,17 @@ qemu_rootfs = prev.qemu_rootfs & {
 
 This adds `hello` and its runtime dependencies to the image’s root filesystem.
 
-Set `build.goals` to `["qemu_image", "initrd", "linux_bzimage"]` and
-`qemu` to `'plain`. Rebuild the image and boot:
+In the store's `bobr.values.ncl`, set both `build.goals` and `qemu` for
+the console image.
+
+```nickel
+{
+  build.goals = ["qemu_image", "initrd", "linux_bzimage"],
+  qemu = 'plain,
+}
+```
+
+Regenerate the request and `run-qemu.sh`, then build and boot the image.
 
 ```sh
 bobr-config --generate ./bobr.ncl
