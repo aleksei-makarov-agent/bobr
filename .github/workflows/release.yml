@@ -149,3 +149,13 @@ jobs:
           files: |
             release-artifacts/*.tar.xz
             release-artifacts/SHA256SUMS
+
+  docs:
+    needs: [prepare, publish]
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    uses: ./.github/workflows/docs.yml
+    with:
+      release_tag: ${{ needs.prepare.outputs.release_tag }}

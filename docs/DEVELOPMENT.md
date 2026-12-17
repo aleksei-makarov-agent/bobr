@@ -46,13 +46,6 @@ The destination is `$CARGO_INSTALL_ROOT/bin`, then `$CARGO_HOME/bin`, then
 `~/.cargo/bin`; `--bin-dir DIR` overrides it. Put that directory before other
 Bobr installations on `PATH`.
 
-The Pages workflow sets `BOBR_INSTALLER_TAG` in `.github/workflows/docs.yml`.
-After the release archive and `SHA256SUMS` are downloadable, test the
-installer from that tag into an empty `--bin-dir` using the tag's download URL.
-Run the installed `bobr-config --help` and check its `bobr-doc/` directory.
-Then update `BOBR_INSTALLER_TAG` so Pages publishes that installer. The
-published script downloads both files from its selected release.
-
 ## Check recipes
 
 Run the standalone recipe check suite with `git`, `jq`, Nickel, `patch`,
@@ -105,3 +98,13 @@ Build or preview the user documentation with mdBook:
 (cd bobr && mdbook build)
 (cd bobr && mdbook serve)
 ```
+
+The Documentation workflow builds the book for documentation changes on
+pull requests and pushes to `master`. After publishing a GitHub Release,
+the Release workflow deploys the book and installer from that tag to
+GitHub Pages. The installer downloads the archive and `SHA256SUMS` from
+the same release.
+
+To redeploy an existing release, run the Documentation workflow from
+`master` and enter its tag as `release_tag`. This replaces the live site
+and installer with that release's versions.
