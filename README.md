@@ -29,7 +29,7 @@ takes about 1–2 minutes, depending on the connection.
 <details>
 <summary>Watch the terminal demo</summary>
 <p>
-  <img src="https://github.com/aleksey-makarov/bobr/releases/download/v0.1.12/bobr-demo.gif"
+  <img src="https://github.com/aleksey-makarov/bobr/releases/download/v0.1.14/bobr-demo.gif"
        alt="Installing Bobr, downloading three QEMU boot artifacts from the public repository, and booting the guest">
 </p>
 </details>
