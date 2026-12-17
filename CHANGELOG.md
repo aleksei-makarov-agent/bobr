@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.1.14
+
+- Added `bobr-config`, a terminal configuration editor and file generator
+  with embedded Nickel and support for non-interactive generation.
+- Moved run ID allocation into Bobr so the same request can be reused
+  across builds.
+- Introduced request v8 with embedded public signing keys and CA
+  certificates for remote repositories.
+- Made `bobr-repo prepare` select repository slot actions automatically.
+
 ## 0.1.13
 
 - Cancelled running sandboxes and source acquisitions cooperatively on
