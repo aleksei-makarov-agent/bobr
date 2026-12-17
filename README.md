@@ -10,8 +10,8 @@ The accompanying recipe collection builds Linux kernels, initramfs images, and
 complete root filesystems from declarative Nickel recipes. It also provides
 helpers for booting the resulting systems under QEMU.
 
-<img src="https://bobr.build/globe.svg" width="16" height="16" align="middle" alt="Website">&nbsp;[bobr.build](https://bobr.build/) &emsp;
-<img src="https://bobr.build/github.svg" width="16" height="16" align="middle" alt="GitHub">&nbsp;[bobr](https://github.com/aleksey-makarov/bobr) · [bobr-recipes](https://github.com/aleksey-makarov/bobr-recipes)
+<img src="https://bobr.build/globe.svg" width="14" height="14" alt="Website">&nbsp;[bobr.build](https://bobr.build/) &emsp;
+<img src="https://bobr.build/github.svg" width="14" height="14" alt="GitHub">&nbsp;[bobr](https://github.com/aleksey-makarov/bobr) · [bobr-recipes](https://github.com/aleksey-makarov/bobr-recipes)
 
 ## Try Bobr
 
