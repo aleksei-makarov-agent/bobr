@@ -541,6 +541,9 @@ impl ContentProvider for RemoteContentProvider {
 }
 
 #[cfg(test)]
+mod reset_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{NamedContentProvider, NamedMappingProvider, ReuseQuery, SecondaryResolver};
