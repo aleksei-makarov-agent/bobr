@@ -43,6 +43,7 @@ ed25519-dalek.workspace = true
 fsobj-hash.workspace = true
 mockito.workspace = true
 tempfile.workspace = true
+tokio-rustls.workspace = true
 url.workspace = true
 
 [lints]

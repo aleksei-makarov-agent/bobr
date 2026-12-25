@@ -861,6 +861,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "ureq",
  "url",
  "xz2",

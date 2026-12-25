@@ -155,10 +155,7 @@ impl RepositoryTransport for HttpTransport {
             builder = builder.header(IF_NONE_MATCH, etag);
         }
         let response = builder.send().await.map_err(|error| {
-            // Reqwest classifies a failed TLS handshake as a connection error,
-            // but retrying cannot repair a rejected certificate or protocol.
-            let retryable = !has_rustls_cause(&error)
-                && (error.is_timeout() || error.is_connect() || error.is_body());
+            let retryable = is_retryable_request_error(&error);
             RepositoryError::transport(
                 format!("HTTP request failed: {}", error_with_causes(&error)),
                 retryable,
@@ -248,20 +245,28 @@ fn error_with_causes(error: &reqwest::Error) -> String {
     message
 }
 
-fn has_rustls_cause(error: &(dyn std::error::Error + 'static)) -> bool {
-    if error.downcast_ref::<rustls::Error>().is_some() {
-        return true;
+fn is_retryable_request_error(error: &reqwest::Error) -> bool {
+    let mut retryable = error.is_timeout() || error.is_connect() || error.is_body();
+    let mut cause: &(dyn std::error::Error + 'static) = error;
+    loop {
+        // A rejected certificate or protocol takes precedence over connection errors.
+        if cause.is::<rustls::Error>() {
+            return false;
+        }
+        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
+            // A reset while waiting for headers need not satisfy is_connect().
+            retryable |= io.kind() == std::io::ErrorKind::ConnectionReset;
+            // Error::source() can skip the custom payload wrapping a rustls error.
+            if let Some(inner) = io.get_ref() {
+                cause = inner;
+                continue;
+            }
+        }
+        let Some(next) = cause.source() else {
+            return retryable;
+        };
+        cause = next;
     }
-    // Hyper-rustls nests the rustls error inside one or more io::Error values,
-    // whose custom payload is not part of Error::source() on every Rust version.
-    if let Some(inner) = error
-        .downcast_ref::<std::io::Error>()
-        .and_then(std::io::Error::get_ref)
-        && has_rustls_cause(inner)
-    {
-        return true;
-    }
-    error.source().is_some_and(has_rustls_cause)
 }
 
 type ResourceFailure = Arc<tokio::sync::Mutex<Option<RepositoryError>>>;
